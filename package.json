@@ -1,0 +1,14 @@
+{
+  "name": "daisy-disk-clone",
+  "version": "2.0.0",
+  "description": "A stunning disk space analyzer inspired by DaisyDisk",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "open": "^9.1.0"
+  }
+}

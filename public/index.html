@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="DaisyDisk-style disk space analyzer for macOS — visualize, explore, and clean your storage">
+  <title>DaisyDisk — Storage Analyzer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Loading Overlay -->
+  <div id="loadingOverlay" class="loading-overlay">
+    <div class="loading-content">
+      <div class="loading-spinner">
+        <div class="spinner-ring"></div>
+        <div class="spinner-ring"></div>
+        <div class="spinner-ring"></div>
+      </div>
+      <h2 class="loading-title">Scanning Storage</h2>
+      <p class="loading-subtitle" id="loadingText">Analyzing your Mac…</p>
+      <div class="loading-bar"><div class="loading-bar-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Delete Modal -->
+  <div id="deleteModal" class="modal-overlay" style="display:none">
+    <div class="modal-content">
+      <div class="modal-icon">🗑️</div>
+      <h3 class="modal-title" id="deleteModalTitle">Move to Trash?</h3>
+      <p class="modal-description" id="deleteModalDesc"></p>
+      <div class="modal-path" id="deleteModalPath"></div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" id="deleteCancelBtn">Cancel</button>
+        <button class="btn btn-delete" id="deleteTrashBtn">Move to Trash</button>
+        <button class="btn btn-delete btn-danger" id="deletePermBtn">Delete Permanently</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Smart Cleanup Modal -->
+  <div id="smartModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content">
+      <div class="modal-icon smart-icon-large">✨</div>
+      <h3 class="modal-title">Smart Cleanup</h3>
+      <p class="modal-description">Hidden developer caches and junk files safe to remove.</p>
+      <div class="smart-list" id="smartList">
+        <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
+        <p class="modal-loading-text">Scanning caches…</p>
+      </div>
+      <div class="smart-summary" id="smartSummary" style="display:none">
+        <div class="smart-total-label">Total recoverable space</div>
+        <div class="smart-total-value" id="smartTotalSize">0 B</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeSmartCleanup()">Cancel</button>
+        <button class="btn btn-primary" id="smartCleanBtn" onclick="executeSmartClean()" disabled>Clean Selected</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Storage Map Modal -->
+  <div id="storageMapModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content storage-map-modal">
+      <div class="modal-icon smart-icon-large">🗺️</div>
+      <h3 class="modal-title">Storage Map</h3>
+      <p class="modal-description">Where your disk space is being used across your Mac.</p>
+      <div class="storage-map-chart" id="storageMapChart"></div>
+      <div class="smart-list" id="storageMapList"></div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeStorageMap()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Duplicates Modal -->
+  <div id="duplicatesModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content" style="max-width:600px">
+      <div class="modal-icon smart-icon-large">👯</div>
+      <h3 class="modal-title">Duplicates Finder</h3>
+      <p class="modal-description" id="duplicatesDesc">Scanning for identical files…</p>
+      <div class="smart-list" id="duplicatesList">
+        <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
+      </div>
+      <div class="smart-summary" id="duplicatesSummary" style="display:none">
+        <div class="smart-total-label">Wasted Space (Duplicates)</div>
+        <div class="smart-total-value" id="duplicatesTotalSize">0 B</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeDuplicatesModal()">Close</button>
+        <button class="btn btn-primary" id="duplicatesCleanBtn" onclick="executeDuplicatesClean()" disabled>Delete Selected Copies</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Activity Monitor Modal -->
+  <div id="activityModal" class="modal-overlay" style="display:none;z-index:200">
+    <div class="modal-content smart-modal-content activity-modal">
+      <div class="modal-icon smart-icon-large">⚡</div>
+      <h3 class="modal-title">Activity Monitor</h3>
+      <p class="modal-description">Live view of background processes on your Mac.</p>
+      <div class="smart-list" id="activityList"></div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeActivityMonitor()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Largest Files Modal -->
+  <div id="largestModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content largest-modal">
+      <div class="modal-icon smart-icon-large">🔥</div>
+      <h3 class="modal-title">Largest Files</h3>
+      <p class="modal-description" id="largestDesc">Finding the biggest files on your Mac…</p>
+      <div class="smart-list" id="largestList">
+        <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeLargestFiles()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Context Menu -->
+  <div id="contextMenu" class="context-menu" style="display:none">
+    <button onclick="ctxOpen()">📂 Open</button>
+    <button onclick="ctxReveal()">🔍 Reveal in Finder</button>
+    <button onclick="ctxTrash()">🗑️ Move to Trash</button>
+    <button class="ctx-danger" onclick="ctxDelete()">⚠️ Delete Permanently</button>
+  </div>
+
+  <!-- Search Modal -->
+  <div id="searchModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content search-modal">
+      <div class="modal-icon smart-icon-large">🔍</div>
+      <h3 class="modal-title">Search Files</h3>
+      <div class="search-input-wrap">
+        <input type="text" id="searchInput" class="search-input" placeholder="Search in current folder…" autocomplete="off">
+        <button class="btn btn-primary btn-small" onclick="runSearch()">Search</button>
+      </div>
+      <p class="modal-description" id="searchDesc">Type a filename to search recursively.</p>
+      <div class="smart-list" id="searchResults"></div>
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeSearchModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- App Uninstaller Modal -->
+  <div id="uninstallerModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content app-uninstaller-modal" style="max-width: 800px; width: 90%;">
+      <div class="modal-icon smart-icon-large">📱</div>
+      <h3 class="modal-title">App Leftovers & Uninstaller</h3>
+      <p class="modal-description">Uninstall apps and clean their hidden leftover directories in ~/Library.</p>
+      
+      <div class="smart-list" id="uninstallerList" style="max-height: 400px; overflow-y: auto;">
+        <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
+        <p class="modal-loading-text">Scanning Applications folder…</p>
+      </div>
+      
+      <div class="smart-summary" id="uninstallerSummary" style="display:none">
+        <div class="smart-total-label">Selected space to reclaim</div>
+        <div class="smart-total-value" id="uninstallerTotalSize">0 B</div>
+      </div>
+      
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeAppUninstaller()">Cancel</button>
+        <button class="btn btn-primary" id="uninstallerCleanBtn" onclick="executeUninstall()" disabled>Uninstall Selected</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Time Machine Snapshot Manager Modal -->
+  <div id="tmModal" class="modal-overlay" style="display:none">
+    <div class="modal-content smart-modal-content" style="max-width: 550px;">
+      <div class="modal-icon smart-icon-large">⏳</div>
+      <h3 class="modal-title">Time Machine Local Snapshots</h3>
+      <p class="modal-description">Local backup snapshots created by macOS. Deleting them frees up "System Data" immediately.</p>
+      
+      <div class="smart-list" id="tmList" style="max-height: 350px; overflow-y: auto;">
+        <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
+        <p class="modal-loading-text">Checking snapshot dates…</p>
+      </div>
+      
+      <div class="modal-actions">
+        <button class="btn btn-cancel" onclick="closeTimeMachineManager()">Close</button>
+        <button class="btn btn-primary btn-danger" id="tmCleanBtn" onclick="purgeSnapshots()" style="display:none">Delete All Snapshots</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div class="app-container">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="app-logo">
+          <div class="logo-icon">
+            <div class="logo-petal p1"></div>
+            <div class="logo-petal p2"></div>
+            <div class="logo-petal p3"></div>
+            <div class="logo-petal p4"></div>
+            <div class="logo-petal p5"></div>
+            <div class="logo-center"></div>
+          </div>
+          <div class="app-title">
+            <span class="title-daisy">Daisy</span><span class="title-disk">Disk</span>
+            <span class="title-version">Pro v2</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="disk-card" id="diskCard">
+          <div class="disk-card-header">
+            <span class="disk-icon">💻</span>
+            <div class="disk-info">
+              <span class="disk-name" id="diskName">Macintosh HD</span>
+              <span class="disk-detail" id="diskDetail">Loading…</span>
+            </div>
+          </div>
+          <div class="disk-usage-bar"><div class="disk-usage-fill" id="diskUsageFill"></div></div>
+          <div class="disk-stats">
+            <div class="stat"><span class="stat-label">Used</span><span class="stat-value" id="diskUsed">—</span></div>
+            <div class="stat"><span class="stat-label">Free</span><span class="stat-value" id="diskFree">—</span></div>
+            <div class="stat"><span class="stat-label">Total</span><span class="stat-value" id="diskTotal">—</span></div>
+          </div>
+          <div class="disk-actions">
+            <button class="storage-map-btn" onclick="openStorageMap()"><span>🗺️</span> Storage Map</button>
+            <button class="storage-map-btn scan-root-btn" onclick="navigateTo('/')"><span>💽</span> Scan Entire Disk</button>
+          </div>
+          <div class="memory-row" id="memoryRow">
+            <span class="memory-label">RAM</span>
+            <div class="memory-bar"><div class="memory-fill" id="memoryFill"></div></div>
+            <span class="memory-value" id="memoryValue">—</span>
+          </div>
+          <select class="volume-select" id="volumeSelect" onchange="switchVolume(this.value)" title="Switch volume">
+            <option value="/">Loading volumes…</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="sidebar-section sidebar-categories">
+        <h3 class="section-title">Quick Access</h3>
+        <div class="category-list" id="categoryList"></div>
+      </div>
+
+      <div class="sidebar-section sidebar-tools">
+        <button class="tool-btn" onclick="openSmartCleanup()">
+          <span class="tool-icon">✨</span>
+          <div class="tool-info"><span class="tool-title">Smart Cleanup</span><span class="tool-desc">Dev caches & junk</span></div>
+        </button>
+        <button class="tool-btn tool-btn-purple" onclick="openAppUninstaller()">
+          <span class="tool-icon">📱</span>
+          <div class="tool-info"><span class="tool-title">App Uninstaller</span><span class="tool-desc">Clean app leftovers</span></div>
+        </button>
+        <button class="tool-btn tool-btn-green" onclick="openTimeMachineManager()">
+          <span class="tool-icon">⏳</span>
+          <div class="tool-info"><span class="tool-title">Snapshot Manager</span><span class="tool-desc">Purge local backups</span></div>
+        </button>
+        <button class="tool-btn tool-btn-blue" onclick="openActivityMonitor()">
+          <span class="tool-icon">⚡</span>
+          <div class="tool-info"><span class="tool-title">Activity Monitor</span><span class="tool-desc">Kill stuck processes</span></div>
+        </button>
+        <button class="tool-btn tool-btn-orange" onclick="openLargestFiles()">
+          <span class="tool-icon">🔥</span>
+          <div class="tool-info"><span class="tool-title">Largest Files</span><span class="tool-desc">Find space hogs</span></div>
+        </button>
+      </div>
+
+      <div class="sidebar-section sidebar-bottom">
+        <div class="freed-space-card">
+          <div class="freed-icon">✨</div>
+          <div class="freed-info">
+            <span class="freed-label">Space Freed</span>
+            <span class="freed-value" id="freedSpace">0 B</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="fdaBanner" class="fda-banner" style="display:none">
+        <div class="fda-content">
+          <span class="fda-icon">⚠️</span>
+          <span class="fda-text"><strong>Full Disk Access required.</strong> Grant access to Terminal or Cursor to scan System Data and protected folders.</span>
+        </div>
+        <button class="btn btn-primary btn-small" onclick="requestFDA()">Grant Access</button>
+      </div>
+
+      <header class="top-bar">
+        <div class="breadcrumb" id="breadcrumb"></div>
+        <div class="top-bar-actions">
+          <div class="search-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="quickSearch" placeholder="Filter items…" oninput="filterCurrentView()">
+          </div>
+          <label class="toggle-hidden" title="Show hidden files">
+            <input type="checkbox" id="showHiddenToggle" onchange="toggleHidden()">
+            <span>Hidden</span>
+          </label>
+          <div class="view-toggle">
+            <button class="toggle-btn active" id="btnSunburst" onclick="setView('sunburst')" title="Sunburst">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+            </button>
+            <button class="toggle-btn" id="btnTreemap" onclick="setView('treemap')" title="Treemap">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="3" height="3"/><rect x="14" y="7" width="7" height="7"/><rect x="7" y="14" width="10" height="7"/></svg>
+            </button>
+            <button class="toggle-btn" id="btnList" onclick="setView('list')" title="List">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+            <button class="toggle-btn" id="btnGrid" onclick="setView('grid')" title="Grid">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            </button>
+          </div>
+          <button class="btn-action" onclick="openSearchModal()" title="Deep Search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <button class="btn-action" onclick="openDuplicatesModal()" title="Find Duplicates">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="14" height="14" rx="2"/><rect x="7" y="7" width="14" height="14" rx="2"/></svg>
+          </button>
+          <button class="btn-action" onclick="scanCurrentPath()" title="Rescan">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23,4 23,10 17,10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button class="btn-action" onclick="revealInFinder()" title="Show in Finder">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15,3 21,3 21,9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </button>
+          <button class="btn-action" onclick="navigateUp()" title="Go Up (↑)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18,15 12,9 6,15"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="content-area" id="contentArea">
+        <div class="scan-progress" id="scanProgress" style="display:none">
+          <div class="scan-progress-bar" id="scanProgressBar"></div>
+        </div>
+
+        <div class="view-panel active" id="sunburstView">
+          <div class="sunburst-container">
+            <div class="sunburst-chart" id="sunburstChart">
+              <canvas id="sunburstCanvas"></canvas>
+              <div class="sunburst-center-info" id="sunburstCenterInfo">
+                <span class="center-size" id="centerSize">—</span>
+                <span class="center-name" id="centerName">Hover to explore</span>
+                <span class="center-hint" id="centerHint">Click segment to open</span>
+              </div>
+            </div>
+            <div class="sunburst-legend" id="sunburstLegend"></div>
+          </div>
+        </div>
+
+        <div class="view-panel" id="treemapView">
+          <canvas id="treemapCanvas"></canvas>
+        </div>
+
+        <div class="view-panel" id="listView">
+          <div class="list-header">
+            <div class="list-col col-name" onclick="sortBy('name')">Name <span class="sort-icon">↕</span></div>
+            <div class="list-col col-size" onclick="sortBy('size')">Size <span class="sort-icon">↕</span></div>
+            <div class="list-col col-bar"></div>
+            <div class="list-col col-type">Type</div>
+            <div class="list-col col-modified" onclick="sortBy('modified')">Modified <span class="sort-icon">↕</span></div>
+            <div class="list-col col-actions"></div>
+          </div>
+          <div class="list-body" id="listBody"></div>
+        </div>
+
+        <div class="view-panel" id="gridView">
+          <div class="grid-body" id="gridBody"></div>
+        </div>
+      </div>
+
+      <div class="info-panel" id="infoPanel">
+        <div class="info-panel-content">
+          <div class="info-icon" id="infoPanelIcon">📁</div>
+          <div class="info-details">
+            <span class="info-name" id="infoPanelName">No item selected</span>
+            <span class="info-path" id="infoPanelPath">Select an item to see details</span>
+          </div>
+          <div class="info-stats">
+            <div class="info-stat"><span class="info-stat-label">Size</span><span class="info-stat-value" id="infoPanelSize">—</span></div>
+            <div class="info-stat"><span class="info-stat-label">Items</span><span class="info-stat-value" id="infoPanelItems">—</span></div>
+            <div class="info-stat"><span class="info-stat-label">Modified</span><span class="info-stat-value" id="infoPanelModified">—</span></div>
+          </div>
+          <div class="info-actions" id="infoPanelActions" style="display:none">
+            <button class="btn btn-small btn-reveal" onclick="revealSelected()">📂 Reveal</button>
+            <button class="btn btn-small btn-open" id="infoBtnOpen" onclick="openSelectedItem()">📂 Open</button>
+            <button class="btn btn-small btn-delete" onclick="deleteSelectedItem()">🗑️ Delete</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="app.js"></script>
+</body>
+</html>
