@@ -57,6 +57,59 @@ function getDiskStats(mountPoint) {
   };
 }
 
+/** APFS volume sizes from diskutil — matches macOS Storage accounting better than du alone. */
+function getApfsStats() {
+  if (!IS_DARWIN) return null;
+  try {
+    const out = execSync('diskutil apfs list', { timeout: 8000, encoding: 'utf8' });
+    const containerMatch = out.match(/Capacity In Use By Volumes:\s+(\d+)/);
+    const dataMatch = out.match(/\(Data\)[\s\S]*?Capacity Consumed:\s+(\d+)/);
+    const systemMatch = out.match(/\(System\)[\s\S]*?Capacity Consumed:\s+(\d+)/);
+    return {
+      containerUsed: containerMatch ? parseInt(containerMatch[1], 10) : 0,
+      dataConsumed: dataMatch ? parseInt(dataMatch[1], 10) : 0,
+      systemConsumed: systemMatch ? parseInt(systemMatch[1], 10) : 0,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Real macOS system files — never use /System alone (it includes /System/Volumes/Data). */
+const MACOS_SYSTEM_PATHS = [
+  '/System/Library',
+  '/System/Applications',
+  '/System/iOSSupport',
+  '/System/DriverKit',
+];
+
+/** Top-level folders on the Data volume (for System Data residual). */
+const DATA_VOLUME_PATHS = ['/Applications', '/Users', '/Library', '/private', '/opt', '/usr'];
+
+async function duSizePaths(paths, timeoutMs = 90000) {
+  const sizes = await Promise.all(
+    paths.map(p => (fs.existsSync(p) ? duSizeAsync(p, timeoutMs) : Promise.resolve(0)))
+  );
+  return sizes.reduce((a, b) => a + b, 0);
+}
+
+async function estimateSystemDataSize() {
+  const apfs = getApfsStats();
+  if (apfs?.containerUsed && apfs.systemConsumed) {
+    const [apps, users, library, opt] = await Promise.all([
+      duSizeAsync('/Applications', 90000),
+      duSizeAsync('/Users', 90000),
+      duSizeAsync('/Library', 90000),
+      fs.existsSync('/opt') ? duSizeAsync('/opt', 90000) : 0,
+    ]);
+    // Matches macOS Settings "System Data" ≈ container used minus named categories
+    return Math.max(0, apfs.containerUsed - apps - users - library - opt - apfs.systemConsumed);
+  }
+  const accounted = await duSizePaths(DATA_VOLUME_PATHS);
+  const dataConsumed = apfs?.dataConsumed || getDiskStats().used;
+  return Math.max(0, dataConsumed - accounted);
+}
+
 function duSize(targetPath, timeoutMs = 120000) {
   const resolved = path.resolve(targetPath);
   if (resolved === '/') return getDiskStats().used;
@@ -234,16 +287,18 @@ app.get('/api/volumes', (req, res) => {
 const STORAGE_ZONES = () => {
   const home = HOME;
   return [
-    { id: 'system', name: 'macOS System', path: '/System', icon: '⚙️', color: '#a78bfa' },
+    { id: 'system', name: 'macOS', paths: MACOS_SYSTEM_PATHS, path: '/System/Library', icon: '⚙️', color: '#a78bfa' },
     { id: 'applications', name: 'Applications', path: '/Applications', icon: '📦', color: '#4ade80' },
     { id: 'users', name: 'Users', path: '/Users', icon: '👤', color: '#f472b6' },
     { id: 'library', name: 'System Library', path: '/Library', icon: '🏛️', color: '#60a5fa' },
-    { id: 'private', name: 'System Data', path: '/private/var', icon: '🔒', color: '#fb923c' },
+    { id: 'systemdata', name: 'System Data', path: '/private', icon: '🔒', color: '#fb923c', computed: true,
+      description: 'APFS overhead, snapshots & hidden system files (matches macOS Settings catch-all)' },
     { id: 'opt', name: 'Optional Software', path: '/opt', icon: '🔧', color: '#fbbf24' },
     { id: 'volumes', name: 'Other Volumes', path: '/Volumes', icon: '💽', color: '#94a3b8' },
     // Quick-access (inside paths above — not additive)
+    { id: 'var', name: 'Logs & Caches', path: '/private/var', icon: '🗄️', color: '#fb923c', subset: true },
     { id: 'developer', name: 'Developer', path: path.join(home, 'Library/Developer'), icon: '👨‍💻', color: '#2dd4bf', subset: true },
-    { id: 'caches', name: 'User Caches', path: path.join(home, 'Library/Caches'), icon: '🗄️', color: '#fb7185', subset: true },
+    { id: 'caches', name: 'User Caches', path: path.join(home, 'Library/Caches'), icon: '🧹', color: '#fb7185', subset: true },
     { id: 'containers', name: 'App Containers', path: path.join(home, 'Library/Containers'), icon: '📱', color: '#c084fc', subset: true },
     { id: 'mail', name: 'Mail Data', path: path.join(home, 'Library/Mail'), icon: '✉️', color: '#f87171', subset: true },
     { id: 'photos', name: 'Photos Library', path: path.join(home, 'Pictures/Photos Library.photoslibrary'), icon: '🖼️', color: '#fcd34d', subset: true },
@@ -252,27 +307,45 @@ const STORAGE_ZONES = () => {
   ];
 };
 
+async function zoneSize(zone) {
+  if (zone.computed && zone.id === 'systemdata') return estimateSystemDataSize();
+  if (zone.paths?.length) return duSizePaths(zone.paths);
+  if (zone.path && fs.existsSync(zone.path)) return duSizeAsync(zone.path, 90000);
+  return 0;
+}
+
 app.get('/api/storage-map', async (req, res) => {
   const root = req.query.path || '/';
   const quick = req.query.quick === '1';
   const zones = STORAGE_ZONES();
 
   if (quick) {
-    const results = zones.map(zone => ({ ...zone, exists: fs.existsSync(zone.path), size: 0 }));
+    const results = zones.map(zone => ({ ...zone, exists: true, size: 0 }));
     return res.json({ root, zones: results });
   }
 
+  const systemDataSize = await estimateSystemDataSize();
   const results = await Promise.all(zones.map(async (zone) => {
-    const exists = fs.existsSync(zone.path);
+    const exists = zone.computed || zone.paths?.length
+      ? zone.paths?.every(p => fs.existsSync(p)) ?? true
+      : fs.existsSync(zone.path);
     let size = 0;
-    if (exists) size = await duSizeAsync(zone.path, 90000);
+    if (exists) size = await zoneSize(zone);
     return { ...zone, exists, size };
   }));
 
   results.sort((a, b) => b.size - a.size);
   const disk = getDiskStats();
+  const apfs = getApfsStats();
   const primary = results.filter(z => !z.subset);
-  res.json({ root, zones: results, diskStats: disk, primaryZones: primary });
+  res.json({
+    root,
+    zones: results,
+    diskStats: disk,
+    apfsStats: apfs,
+    primaryZones: primary,
+    systemDataNote: 'System Data includes APFS snapshots, VM swap, and space macOS labels as "System Data" in Settings — not just /private/var.',
+  });
 });
 
 // ═══════════════════════════════════════════
@@ -383,6 +456,16 @@ app.get('/api/size', (req, res) => {
     return res.json({ path: '/', size: disk.used, itemCount, source: 'df' });
   }
 
+  // macOS "System Data" is APFS-unattributed space, not du(/private) alone
+  if (IS_DARWIN && resolved === '/private') {
+    estimateSystemDataSize().then(size => {
+      let itemCount = 0;
+      try { itemCount = fs.readdirSync('/private').length; } catch (_) {}
+      res.json({ path: '/private', size, itemCount, source: 'apfs-estimate' });
+    });
+    return;
+  }
+
   execFile('du', duArgs(targetPath), { timeout: 300000 }, (error, stdout) => {
     const size = parseDuKb(stdout);
     let itemCount = 0;
@@ -461,9 +544,10 @@ app.get('/api/search', (req, res) => {
 app.get('/api/categories', (req, res) => {
   const cats = [
     { name: 'Macintosh HD', path: '/', icon: '💽', color: '#f772a0', group: 'disk' },
-    { name: 'System', path: '/System', icon: '⚙️', color: '#748ffc', group: 'system' },
+    { name: 'macOS', path: '/System/Library', icon: '⚙️', color: '#748ffc', group: 'system' },
     { name: 'System Library', path: '/Library', icon: '🏛️', color: '#5c7cfa', group: 'system' },
-    { name: 'System Data', path: '/private/var', icon: '🔒', color: '#e64980', group: 'system' },
+    { name: 'System Data', path: '/private', icon: '🔒', color: '#e64980', group: 'system' },
+    { name: 'Logs & Caches', path: '/private/var', icon: '🗄️', color: '#ff922b', group: 'system' },
     { name: 'Applications', path: '/Applications', icon: '📦', color: '#38d9a9', group: 'apps' },
     { name: 'User Library', path: path.join(HOME, 'Library'), icon: '📚', color: '#845ef7', group: 'user' },
     { name: 'Caches', path: path.join(HOME, 'Library/Caches'), icon: '🗄️', color: '#ff922b', group: 'user' },

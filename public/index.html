@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="BloomDisk — open-source disk space analyzer for macOS. Visualize, explore, and clean your storage.">
+  <meta name="theme-color" content="#09090b">
   <title>BloomDisk — Storage Analyzer</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -66,7 +67,7 @@
     <div class="modal-content smart-modal-content storage-map-modal">
       <div class="modal-icon smart-icon-large">🗺️</div>
       <h3 class="modal-title">Storage Map</h3>
-      <p class="modal-description">Where your disk space is being used. Bars show % of total disk used.</p>
+      <p class="modal-description">Where your disk space is being used. System Data matches macOS Settings (APFS overhead, snapshots & hidden files).</p>
       <div class="storage-map-chart" id="storageMapChart"></div>
       <div class="smart-list" id="storageMapList"></div>
       <div class="modal-actions">
@@ -77,7 +78,7 @@
 
   <!-- Duplicates Modal -->
   <div id="duplicatesModal" class="modal-overlay" style="display:none">
-    <div class="modal-content smart-modal-content" style="max-width:600px">
+    <div class="modal-content smart-modal-content duplicates-modal">
       <div class="modal-icon smart-icon-large">👯</div>
       <h3 class="modal-title">Duplicates Finder</h3>
       <p class="modal-description" id="duplicatesDesc">Scanning for identical files…</p>
@@ -96,7 +97,7 @@
   </div>
 
   <!-- Activity Monitor Modal -->
-  <div id="activityModal" class="modal-overlay" style="display:none;z-index:200">
+  <div id="activityModal" class="modal-overlay activity-modal-overlay" style="display:none">
     <div class="modal-content smart-modal-content activity-modal">
       <div class="modal-icon smart-icon-large">⚡</div>
       <h3 class="modal-title">Activity Monitor</h3>
@@ -150,12 +151,12 @@
 
   <!-- App Uninstaller Modal -->
   <div id="uninstallerModal" class="modal-overlay" style="display:none">
-    <div class="modal-content smart-modal-content app-uninstaller-modal" style="max-width: 800px; width: 90%;">
+    <div class="modal-content smart-modal-content app-uninstaller-modal">
       <div class="modal-icon smart-icon-large">📱</div>
       <h3 class="modal-title">App Leftovers & Uninstaller</h3>
       <p class="modal-description">Uninstall apps and clean their hidden leftover directories in ~/Library.</p>
       
-      <div class="smart-list" id="uninstallerList" style="max-height: 400px; overflow-y: auto;">
+      <div class="smart-list uninstaller-list-tall" id="uninstallerList">
         <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
         <p class="modal-loading-text">Scanning Applications folder…</p>
       </div>
@@ -174,12 +175,12 @@
 
   <!-- Time Machine Snapshot Manager Modal -->
   <div id="tmModal" class="modal-overlay" style="display:none">
-    <div class="modal-content smart-modal-content" style="max-width: 550px;">
+    <div class="modal-content smart-modal-content tm-modal">
       <div class="modal-icon smart-icon-large">⏳</div>
       <h3 class="modal-title">Time Machine Local Snapshots</h3>
       <p class="modal-description">Local backup snapshots created by macOS. Deleting them frees up "System Data" immediately.</p>
       
-      <div class="smart-list" id="tmList" style="max-height: 350px; overflow-y: auto;">
+      <div class="smart-list tm-list-tall" id="tmList">
         <div class="loading-spinner smart-spinner"><div class="spinner-ring"></div><div class="spinner-ring"></div><div class="spinner-ring"></div></div>
         <p class="modal-loading-text">Checking snapshot dates…</p>
       </div>
@@ -221,6 +222,9 @@
             </div>
           </div>
           <div class="disk-usage-bar"><div class="disk-usage-fill" id="diskUsageFill"></div></div>
+          <div class="disk-usage-meta">
+            <span class="disk-usage-pct" id="diskUsagePct">—</span>
+          </div>
           <div class="disk-stats">
             <div class="stat"><span class="stat-label">Used</span><span class="stat-value" id="diskUsed">—</span></div>
             <div class="stat"><span class="stat-label">Free</span><span class="stat-value" id="diskFree">—</span></div>
@@ -247,6 +251,8 @@
       </div>
 
       <div class="sidebar-section sidebar-tools">
+        <h3 class="section-title">Tools</h3>
+        <div class="tools-list">
         <button class="tool-btn" onclick="openSmartCleanup()">
           <span class="tool-icon">✨</span>
           <div class="tool-info"><span class="tool-title">Smart Cleanup</span><span class="tool-desc">Dev caches & junk</span></div>
@@ -267,6 +273,7 @@
           <span class="tool-icon">🔥</span>
           <div class="tool-info"><span class="tool-title">Largest Files</span><span class="tool-desc">Find space hogs</span></div>
         </button>
+        </div>
       </div>
 
       <div class="sidebar-section sidebar-bottom">
@@ -347,7 +354,13 @@
                 <span class="center-hint" id="centerHint">Click segment to open</span>
               </div>
             </div>
-            <div class="sunburst-legend" id="sunburstLegend"></div>
+            <div class="sunburst-legend-panel">
+              <div class="panel-header">
+                <span class="panel-title">Breakdown</span>
+                <span class="panel-subtitle">Click to open</span>
+              </div>
+              <div class="sunburst-legend" id="sunburstLegend"></div>
+            </div>
           </div>
         </div>
 

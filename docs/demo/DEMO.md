@@ -1,50 +1,40 @@
 # Recording the BloomDisk demo
 
-Add a short screen recording to the README so visitors see the app in action.
+The README uses an optimized GIF plus a full MP4 in this folder.
 
-## What to show (60–90 seconds)
+| File | Purpose |
+|------|---------|
+| `bloomdisk-demo.gif` | Autoplays on the GitHub repo homepage (~7 MB) |
+| `bloomdisk-demo.mp4` | Full-quality H.264 video (~3 MB) |
+
+## What to show (45–60 seconds)
 
 1. **Launch** — `npm start` or double-click `Launch BloomDisk.command`
 2. **Sunburst** — Click segments to drill into folders; click center to go up
-3. **Storage map** — Open the storage zones view
-4. **Largest files** — Show the top space hogs list
-5. **Smart cleanup** — Open dev cleanup (Xcode/npm caches) — *don't delete unless you want to*
-6. **Views** — Switch between treemap, list, and grid
+3. **Storage map** — Open storage zones (System Data, Users, Applications)
+4. **Views** — Switch between list, grid, or treemap
+5. **Optional** — Largest files or Smart Cleanup (preview only)
 
 ## Record on macOS
 
-### Option A — QuickTime (easiest)
+- **CapCut**, **QuickTime** (⌘⇧5), **Kap**, or **OBS**
+- Export **1080p**, **30fps**, **H.264 MP4**, no audio (unless narrating)
 
-1. Open **QuickTime Player → File → New Screen Recording**
-2. Select the BloomDisk browser window
-3. Record your walkthrough (~60s)
-4. **File → Export As → 1080p**
-
-### Option B — Screenshot toolbar
-
-1. Press **⌘⇧5** → Record Selected Portion
-2. Frame the browser window and record
-
-## Convert to GIF for GitHub
-
-GitHub READMEs work best with a GIF under ~10 MB.
+## Add / update demo assets
 
 ```bash
-# Install ffmpeg if needed: brew install ffmpeg
+# From your exported MP4 (replace path)
+ffmpeg -y -i ~/Documents/your-demo.mp4 \
+  -c:v libx264 -preset slow -crf 23 -pix_fmt yuv420p -movflags +faststart -an \
+  docs/demo/bloomdisk-demo.mp4
 
-# Convert MP4 → optimized GIF (replace input path)
-ffmpeg -i ~/Desktop/bloomdisk-demo.mp4 -vf "fps=12,scale=1280:-1:flags=lanczos" \
+ffmpeg -y -i ~/Documents/your-demo.mp4 \
+  -filter_complex "[0:v]fps=8,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5" \
   -loop 0 docs/demo/bloomdisk-demo.gif
-```
 
-Or use [ezgif.com](https://ezgif.com/video-to-gif) for a no-install option.
-
-## Add to the repo
-
-```bash
-git add docs/demo/bloomdisk-demo.gif
-git commit -m "Add README demo GIF"
+git add docs/demo/bloomdisk-demo.gif docs/demo/bloomdisk-demo.mp4
+git commit -m "Update README demo"
 git push
 ```
 
-The README already references `docs/demo/bloomdisk-demo.gif` — once you add the file, it appears on the repo homepage.
+Keep the GIF under ~10 MB for fast GitHub README loads.

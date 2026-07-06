@@ -118,8 +118,14 @@ function updateDiskCard(info) {
   document.getElementById('diskUsed').textContent = formatSize(info.disk.used);
   document.getElementById('diskFree').textContent = formatSize(info.disk.available);
   document.getElementById('diskTotal').textContent = formatSize(info.disk.total);
-  const pct = (info.disk.used / info.disk.total * 100).toFixed(1);
-  setTimeout(() => { document.getElementById('diskUsageFill').style.width = pct + '%'; }, 200);
+  const pct = info.disk.total ? (info.disk.used / info.disk.total * 100) : 0;
+  const pctStr = pct.toFixed(1);
+  const fill = document.getElementById('diskUsageFill');
+  const pctEl = document.getElementById('diskUsagePct');
+  if (pctEl) pctEl.textContent = `${pctStr}% used`;
+  fill.classList.remove('usage-ok', 'usage-warn', 'usage-danger');
+  fill.classList.add(pct >= 90 ? 'usage-danger' : pct >= 75 ? 'usage-warn' : 'usage-ok');
+  setTimeout(() => { fill.style.width = pctStr + '%'; }, 200);
 
   const memUsed = info.totalMemory - info.freeMemory;
   const memPct = (memUsed / info.totalMemory * 100).toFixed(0);
@@ -172,6 +178,7 @@ async function loadCategories() {
       const item = document.createElement('div');
       item.className = 'category-item';
       item.id = `cat-${i}`;
+      item.dataset.path = cat.path;
       item.innerHTML = `
         <span class="category-icon">${cat.icon}</span>
         <div class="category-info">
@@ -209,10 +216,17 @@ async function navigateTo(p) {
   filterQuery = '';
   document.getElementById('quickSearch').value = '';
   updateInfoPanel(null);
+  updateCategoryHighlight(p);
   sizeFetchQueue = [];
   document.getElementById('contentArea').classList.add('nav-transition');
   setTimeout(() => document.getElementById('contentArea').classList.remove('nav-transition'), 300);
   await loadPath(p);
+}
+
+function updateCategoryHighlight(path) {
+  document.querySelectorAll('.category-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.path === path);
+  });
 }
 
 function navigateUp() {
@@ -389,20 +403,21 @@ function updateBreadcrumb(dirPath) {
   let accumulated = '';
 
   const rootBtn = document.createElement('button');
-  rootBtn.className = 'breadcrumb-item';
+  rootBtn.className = 'breadcrumb-item' + (dirPath === '/' ? ' current' : '');
   rootBtn.innerHTML = dirPath === '/' ? '<span class="bc-icon">💽</span> Root' : '<span class="bc-icon">🏠</span> Home';
   rootBtn.onclick = () => navigateTo(dirPath === '/' ? '/' : homeDir);
   bc.appendChild(rootBtn);
 
-  parts.forEach(part => {
+  parts.forEach((part, i) => {
     accumulated += '/' + part;
     const pathCopy = accumulated;
+    const isLast = i === parts.length - 1;
     const sep = document.createElement('span');
     sep.className = 'breadcrumb-sep';
     sep.textContent = '›';
     bc.appendChild(sep);
     const btn = document.createElement('button');
-    btn.className = 'breadcrumb-item';
+    btn.className = 'breadcrumb-item' + (isLast ? ' current' : '');
     btn.textContent = part;
     btn.onclick = () => navigateTo(pathCopy);
     bc.appendChild(btn);
@@ -721,7 +736,7 @@ function renderTreemap(data) {
 
   if (!items.length) {
     ctx.fillStyle = 'var(--text-tertiary)';
-    ctx.font = '14px Inter, sans-serif';
+    ctx.font = "14px 'Plus Jakarta Sans', sans-serif";
     ctx.textAlign = 'center';
     ctx.fillText('Empty folder', w / 2, h / 2);
     return;
@@ -739,11 +754,11 @@ function renderTreemap(data) {
     ctx.strokeRect(r.x, r.y, r.w - 1, r.h - 1);
     if (r.w > 50 && r.h > 30 && item) {
       ctx.fillStyle = '#fff';
-      ctx.font = `600 ${Math.min(12, r.h / 4)}px Inter, sans-serif`;
+      ctx.font = `600 ${Math.min(12, r.h / 4)}px 'Plus Jakarta Sans', sans-serif`;
       ctx.textAlign = 'left';
       const label = item.name.length > 18 ? item.name.slice(0, 16) + '…' : item.name;
       ctx.fillText(label, r.x + 6, r.y + 16);
-      ctx.font = `400 ${Math.min(10, r.h / 5)}px Inter, sans-serif`;
+      ctx.font = `400 ${Math.min(10, r.h / 5)}px 'Plus Jakarta Sans', sans-serif`;
       ctx.fillStyle = 'rgba(255,255,255,0.8)';
       ctx.fillText(formatSize(item.size), r.x + 6, r.y + 30);
     }
@@ -843,7 +858,7 @@ function renderGridView(data) {
   body.innerHTML = '';
 
   if (!items.length) {
-    body.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><div class="empty-state-icon">📂</div><h3 class="empty-state-title">${filterQuery ? 'No matches' : 'Empty Folder'}</h3></div>`;
+    body.innerHTML = `<div class="empty-state grid-empty"><div class="empty-state-icon">📂</div><h3 class="empty-state-title">${filterQuery ? 'No matches' : 'Empty Folder'}</h3><p class="empty-state-desc">${filterQuery ? 'Try a different filter.' : 'No files or folders here.'}</p></div>`;
     return;
   }
 
@@ -995,9 +1010,10 @@ async function runStorageMap() {
     const primaryZones = zones.filter(z => !z.subset);
     const quickAccess = zones.filter(z => z.subset);
 
-    renderStorageMapUI(primaryZones, quickAccess, diskUsed);
+    renderStorageMapUI(primaryZones, quickAccess, diskUsed, data.systemDataNote);
 
-    await Promise.all(zones.map(async (zone, idx) => {
+    await Promise.all(zones.map(async (zone) => {
+      if (zone.computed || zone.size > 0) return;
       try {
         const sizeData = await (await fetch(`/api/size?path=${encodeURIComponent(zone.path)}`)).json();
         zone.size = sizeData.size || 0;
@@ -1013,13 +1029,13 @@ async function runStorageMap() {
 
     primaryZones.sort((a, b) => b.size - a.size);
     quickAccess.sort((a, b) => b.size - a.size);
-    renderStorageMapUI(primaryZones, quickAccess, diskUsed);
+    renderStorageMapUI(primaryZones, quickAccess, diskUsed, data.systemDataNote);
   } catch (e) {
-    document.getElementById('storageMapList').innerHTML = `<p style="text-align:center;color:var(--red)">Failed to load storage map</p>`;
+    document.getElementById('storageMapList').innerHTML = '<p class="modal-message error">Failed to load storage map</p>';
   }
 }
 
-function renderStorageMapUI(primaryZones, quickAccess, diskUsed) {
+function renderStorageMapUI(primaryZones, quickAccess, diskUsed, systemDataNote) {
   const chart = document.getElementById('storageMapChart');
   const withSize = primaryZones.filter(z => z.size > 0);
   chart.innerHTML = withSize.slice(0, 8).map(z => {
@@ -1034,16 +1050,17 @@ function renderStorageMapUI(primaryZones, quickAccess, diskUsed) {
   const list = document.getElementById('storageMapList');
   const renderZone = (z) => `
     <div class="smart-item storage-map-item" onclick="closeStorageMap();navigateTo('${escPath(z.path)}')">
-      <span style="font-size:20px">${z.icon}</span>
-      <div class="smart-item-info"><span class="smart-item-name">${esc(z.name)}${z.subset ? ' <span style="opacity:0.5;font-size:10px">(quick access)</span>' : ''}</span><span class="smart-item-desc">${esc(z.path)}</span></div>
+      <span class="storage-map-list-icon">${z.icon}</span>
+      <div class="smart-item-info"><span class="smart-item-name">${esc(z.name)}${z.subset ? ' <span class="smart-tag-muted">(quick access)</span>' : ''}${z.computed ? ' <span class="smart-tag-muted">(est.)</span>' : ''}</span><span class="smart-item-desc">${esc(z.description || z.path)}</span></div>
       <div class="smart-item-size" id="smap-size-${z.id}">${z.size ? formatSize(z.size) : 'Scanning…'}</div>
     </div>`;
 
   list.innerHTML = [
     primaryZones.length ? '<div class="category-group-label">Disk zones</div>' : '',
     ...primaryZones.map(renderZone),
-    quickAccess.length ? '<div class="category-group-label" style="margin-top:12px">Quick access (inside zones above)</div>' : '',
-    ...quickAccess.map(renderZone)
+    quickAccess.length ? '<div class="category-group-label storage-map-section-label">Quick access (inside zones above)</div>' : '',
+    ...quickAccess.map(renderZone),
+    systemDataNote ? `<p class="storage-map-note">${esc(systemDataNote)}</p>` : ''
   ].join('');
 }
 
@@ -1065,7 +1082,7 @@ async function runSmartScan() {
     smartLocations = await (await fetch('/api/smart-scan')).json();
     renderSmartList();
   } catch (_) {
-    document.getElementById('smartList').innerHTML = '<p style="text-align:center;color:var(--red)">Failed to scan</p>';
+    document.getElementById('smartList').innerHTML = '<p class="modal-message error">Failed to scan</p>';
   }
 }
 
@@ -1087,7 +1104,7 @@ function renderSmartList() {
   });
 
   if (!hasItems) {
-    list.innerHTML = '<p style="text-align:center;color:var(--text-secondary);padding:20px">No junk found! Your Mac is clean. ✨</p>';
+    list.innerHTML = '<p class="modal-message empty">No junk found! Your Mac is clean. ✨</p>';
     document.getElementById('smartSummary').style.display = 'none';
   } else {
     document.getElementById('smartSummary').style.display = 'flex';
@@ -1142,7 +1159,7 @@ async function runDuplicatesScan(path) {
     duplicateGroups = data.groups;
     renderDuplicatesList();
   } catch (e) {
-    document.getElementById('duplicatesList').innerHTML = `<p style="text-align:center;color:var(--red)">Failed: ${e.message}</p>`;
+    document.getElementById('duplicatesList').innerHTML = `<p class="modal-message error">Failed: ${esc(e.message)}</p>`;
   }
 }
 
@@ -1150,7 +1167,7 @@ function renderDuplicatesList() {
   const list = document.getElementById('duplicatesList');
   list.innerHTML = '';
   if (!duplicateGroups?.length) {
-    list.innerHTML = '<p style="text-align:center;color:var(--text-secondary);padding:20px">No large duplicates found! ✨</p>';
+    list.innerHTML = '<p class="modal-message empty">No large duplicates found! ✨</p>';
     document.getElementById('duplicatesDesc').textContent = 'Scan complete.';
     return;
   }
@@ -1225,7 +1242,7 @@ async function runSearch() {
       list.appendChild(item);
     });
   } catch (e) {
-    document.getElementById('searchResults').innerHTML = `<p style="color:var(--red);text-align:center">Search failed</p>`;
+    document.getElementById('searchResults').innerHTML = '<p class="modal-message error">Search failed</p>';
   }
 }
 
@@ -1273,7 +1290,7 @@ async function refreshActivityMonitor() {
         <button class="btn btn-danger btn-small" onclick="killProcess('${p.pid}')">Kill</button>
       </div>`).join('');
   } catch (_) {
-    document.getElementById('activityList').innerHTML = '<p style="text-align:center;color:var(--red)">Failed to load processes</p>';
+    document.getElementById('activityList').innerHTML = '<p class="modal-message error">Failed to load processes</p>';
   }
 }
 
@@ -1402,7 +1419,7 @@ async function runLargestFilesScan(scanPath) {
       list.appendChild(row);
     });
   } catch (e) {
-    document.getElementById('largestList').innerHTML = `<p style="text-align:center;color:var(--red)">Scan failed: ${e.message}</p>`;
+    document.getElementById('largestList').innerHTML = `<p class="modal-message error">Scan failed: ${esc(e.message)}</p>`;
   }
 }
 
@@ -1427,7 +1444,7 @@ async function runAppsScan() {
     appList = await res.json();
     renderAppList();
   } catch (_) {
-    document.getElementById('uninstallerList').innerHTML = '<p style="text-align:center;color:var(--red)">Failed to scan apps</p>';
+    document.getElementById('uninstallerList').innerHTML = '<p class="modal-message error">Failed to scan apps</p>';
   }
 }
 
@@ -1445,7 +1462,7 @@ function renderAppList() {
     let leftoversHtml = '';
     if (app.leftovers.length > 0) {
       leftoversHtml = `
-        <div class="uninstaller-leftovers-list" id="leftovers_${index}" style="display: none;">
+        <div class="uninstaller-leftovers-list collapsed" id="leftovers_${index}">
           ${app.leftovers.map((left, leftIndex) => {
             const leftId = `left_${index}_${leftIndex}`;
             return `
@@ -1463,12 +1480,12 @@ function renderAppList() {
     row.innerHTML = `
       <div class="uninstaller-app-header">
         <input type="checkbox" id="${appId}" value="${index}" class="uninstaller-app-chk" onchange="toggleAppCheckbox(${index})">
-        <span style="font-size: 18px;">📱</span>
-        <div class="uninstaller-app-info" style="flex: 1; margin-left: 8px;">
-          <label for="${appId}" class="uninstaller-app-name" style="cursor: pointer; font-weight: 600;">${esc(app.name)}</label>
-          <div style="font-size: 10px; color: var(--text-tertiary); max-width: 500px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(app.path)}</div>
+        <span class="uninstaller-app-icon">📱</span>
+        <div class="uninstaller-app-info">
+          <label for="${appId}" class="uninstaller-app-name">${esc(app.name)}</label>
+          <div class="uninstaller-app-path">${esc(app.path)}</div>
         </div>
-        <span class="uninstaller-app-size" style="margin-right: 8px;">${formatSize(app.totalSize)}</span>
+        <span class="uninstaller-app-size">${formatSize(app.totalSize)}</span>
         ${app.leftovers.length > 0 ? `
           <button class="uninstaller-expand-btn" id="expand_btn_${index}" onclick="toggleLeftoversList(${index})">▼</button>
         ` : ''}
@@ -1479,7 +1496,7 @@ function renderAppList() {
   });
   
   if (!hasItems) {
-    list.innerHTML = '<p style="text-align:center;color:var(--text-secondary);padding:20px">No apps found.</p>';
+    list.innerHTML = '<p class="modal-message empty">No apps found.</p>';
     document.getElementById('uninstallerSummary').style.display = 'none';
   } else {
     document.getElementById('uninstallerSummary').style.display = 'flex';
@@ -1500,13 +1517,8 @@ function toggleAppCheckbox(index) {
 function toggleLeftoversList(index) {
   const list = document.getElementById(`leftovers_${index}`);
   const btn = document.getElementById(`expand_btn_${index}`);
-  if (list.style.display === 'none') {
-    list.style.display = 'flex';
-    btn.classList.add('active');
-  } else {
-    list.style.display = 'none';
-    btn.classList.remove('active');
-  }
+  list.classList.toggle('collapsed');
+  btn.classList.toggle('active', !list.classList.contains('collapsed'));
 }
 
 function updateUninstallerTotal() {
@@ -1605,7 +1617,7 @@ async function runSnapshotsScan() {
     snapshotList = await res.json();
     renderSnapshotList();
   } catch (_) {
-    document.getElementById('tmList').innerHTML = '<p style="text-align:center;color:var(--red)">Failed to query snapshots</p>';
+    document.getElementById('tmList').innerHTML = '<p class="modal-message error">Failed to query snapshots</p>';
   }
 }
 
@@ -1617,16 +1629,12 @@ function renderSnapshotList() {
   snapshotList.forEach(snap => {
     hasItems = true;
     const row = document.createElement('div');
-    row.className = 'smart-item';
-    row.style.padding = '12px 10px';
-    row.style.display = 'flex';
-    row.style.alignItems = 'center';
-    row.style.gap = '12px';
+    row.className = 'smart-item snapshot-row';
     row.innerHTML = `
-      <span style="font-size: 18px;">💾</span>
-      <div class="smart-item-info" style="flex: 1;">
-        <span class="smart-item-name" style="font-weight: 500; font-size: 13px; display: block;">Snapshot: ${esc(snap.name)}</span>
-        <span class="smart-item-desc" style="font-size: 10px; color: var(--text-secondary); display: block;">Local APFS Backup Point</span>
+      <span class="snapshot-icon">💾</span>
+      <div class="smart-item-info">
+        <span class="smart-item-name">Snapshot: ${esc(snap.name)}</span>
+        <span class="smart-item-desc">Local APFS backup point</span>
       </div>
       <button class="btn btn-small btn-delete" onclick="deleteSingleSnapshot('${escPath(snap.name)}')">Delete</button>
     `;
@@ -1634,7 +1642,7 @@ function renderSnapshotList() {
   });
   
   if (!hasItems) {
-    list.innerHTML = '<p style="text-align:center;color:var(--text-secondary);padding:20px">No local snapshots found. ✨</p>';
+    list.innerHTML = '<p class="modal-message empty">No local snapshots found. ✨</p>';
     document.getElementById('tmCleanBtn').style.display = 'none';
   } else {
     document.getElementById('tmCleanBtn').style.display = 'block';
