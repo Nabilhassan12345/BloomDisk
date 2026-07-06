@@ -11,9 +11,11 @@
 
 **[⭐ Star](https://github.com/Nabilhassan12345/BloomDisk)** · **[📖 User Guide](docs/USER_GUIDE.md)** · **[🏗️ Architecture](docs/ARCHITECTURE.md)** · **[🤝 Contribute](CONTRIBUTING.md)**
 
+<video src="docs/demo/bloomdisk-demo.mp4" controls muted playsinline width="960"></video>
+
 ![BloomDisk demo](docs/demo/bloomdisk-demo.gif)
 
-*Sunburst drill-down · Storage Map · list view · [full demo video](docs/demo/bloomdisk-demo.mp4)*
+*Sunburst drill-down · Storage Map · list view*
 
 *Free & open source. No cloud. No account. Runs on your Mac only.*
 
