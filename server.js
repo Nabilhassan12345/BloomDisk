@@ -12,39 +12,74 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const HOME = os.homedir();
+const IS_DARWIN = process.platform === 'darwin';
+
+/** Symlinked root entries on macOS that duplicate paths (e.g. var → private/var). */
+const MACOS_ROOT_DUPLICATE_NAMES = new Set(['etc', 'tmp', 'var', 'home']);
 
 const PROTECTED = new Set([
   '/', '/System', '/Library', '/usr', '/bin', '/sbin', '/etc', '/var', '/tmp',
   '/private', '/Applications', HOME
 ]);
 
+function duArgs(targetPath) {
+  // -x: do not cross filesystem / mount boundaries (prevents inflated totals)
+  return IS_DARWIN ? ['-skx', targetPath] : ['-sk', targetPath];
+}
+
+function parseDuKb(stdout) {
+  if (!stdout || !String(stdout).trim()) return 0;
+  const kb = parseInt(String(stdout).trim().split(/\s+/)[0], 10);
+  return isNaN(kb) ? 0 : kb * 1024;
+}
+
+function getMacDiskMount() {
+  const dataVol = '/System/Volumes/Data';
+  if (IS_DARWIN && fs.existsSync(dataVol)) return dataVol;
+  return '/';
+}
+
+function getDiskStats(mountPoint) {
+  const mp = mountPoint || getMacDiskMount();
+  const output = execSync(`df -k "${mp}"`, { timeout: 3000, encoding: 'utf8' });
+  const parts = output.trim().split('\n')[1].split(/\s+/);
+  const total = parseInt(parts[1], 10) * 1024;
+  const usedColumn = parseInt(parts[2], 10) * 1024;
+  const available = parseInt(parts[3], 10) * 1024;
+  // total − available matches macOS Storage settings; used column is APFS-reported only
+  const usedFromAvail = total - available;
+  const used = Number.isFinite(usedFromAvail) && usedFromAvail > 0 ? usedFromAvail : usedColumn;
+  return {
+    total: isNaN(total) ? 0 : total,
+    used: isNaN(used) ? 0 : used,
+    available: isNaN(available) ? 0 : available,
+    mountPoint: mp
+  };
+}
+
 function duSize(targetPath, timeoutMs = 120000) {
+  const resolved = path.resolve(targetPath);
+  if (resolved === '/') return getDiskStats().used;
+
   try {
-    const output = execFileSync('du', ['-sk', targetPath], {
+    const output = execFileSync('du', duArgs(targetPath), {
       timeout: timeoutMs,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'ignore']
     });
-    const kb = parseInt(output.trim().split(/\s+/)[0], 10);
-    return isNaN(kb) ? 0 : kb * 1024;
+    return parseDuKb(output);
   } catch (err) {
-    if (err.stdout && String(err.stdout).trim()) {
-      const kb = parseInt(String(err.stdout).trim().split(/\s+/)[0], 10);
-      if (!isNaN(kb)) return kb * 1024;
-    }
-    return 0;
+    return parseDuKb(err.stdout);
   }
 }
 
 function duSizeAsync(targetPath, timeoutMs = 300000) {
+  const resolved = path.resolve(targetPath);
+  if (resolved === '/') return Promise.resolve(getDiskStats().used);
+
   return new Promise((resolve) => {
-    execFile('du', ['-sk', targetPath], { timeout: timeoutMs }, (error, stdout) => {
-      let size = 0;
-      if (stdout && stdout.trim()) {
-        const kb = parseInt(stdout.trim().split(/\s+/)[0], 10);
-        if (!isNaN(kb)) size = kb * 1024;
-      }
-      resolve(size);
+    execFile('du', duArgs(targetPath), { timeout: timeoutMs }, (error, stdout) => {
+      resolve(parseDuKb(stdout));
     });
   });
 }
@@ -58,25 +93,30 @@ function listDir(targetPath, { showHidden = false } = {}) {
   try { entries = fs.readdirSync(targetPath, { withFileTypes: true }); }
   catch (_) { return { error: 'Permission denied' }; }
 
+  const isRoot = path.resolve(targetPath) === '/';
   const items = [];
   for (const entry of entries) {
     if (!showHidden && (entry.name.startsWith('.') || entry.name === '.DS_Store' || entry.name.startsWith('._'))) continue;
+
     const fullPath = path.join(targetPath, entry.name);
     try {
-      const isDir = entry.isDirectory();
       const isSymlink = entry.isSymbolicLink();
+      // Skip macOS root symlinks that duplicate other folders (var, tmp, etc.)
+      if (isRoot && IS_DARWIN && isSymlink && MACOS_ROOT_DUPLICATE_NAMES.has(entry.name)) continue;
+
+      const lst = safeStat(fullPath);
+      if (!lst) continue;
+
+      const isDir = lst.isDirectory();
       let size = 0;
-      let modified = null;
-      let isHidden = entry.name.startsWith('.');
-      if (!isDir && !isSymlink) {
-        const st = fs.statSync(fullPath);
-        size = st.size;
-        modified = st.mtime;
-      } else if (isDir) {
-        const st = fs.statSync(fullPath);
-        modified = st.mtime;
+      let modified = lst.mtime;
+      const isHidden = entry.name.startsWith('.');
+
+      if (!isDir) {
+        size = lst.isFile() ? lst.size : 0;
       }
-      items.push({
+
+      const item = {
         name: entry.name,
         path: fullPath,
         size,
@@ -85,7 +125,14 @@ function listDir(targetPath, { showHidden = false } = {}) {
         isHidden,
         modified,
         extension: isDir ? 'folder' : path.extname(entry.name).toLowerCase()
-      });
+      };
+
+      if (isSymlink) {
+        try { item.linkTarget = fs.readlinkSync(fullPath); } catch (_) {}
+        item.overlaps = isRoot && IS_DARWIN;
+      }
+
+      items.push(item);
     } catch (_) {}
   }
 
@@ -104,11 +151,7 @@ function listDir(targetPath, { showHidden = false } = {}) {
 // ═══════════════════════════════════════════
 app.get('/api/disk-info', (req, res) => {
   try {
-    const output = execSync('df -k /', { timeout: 3000, encoding: 'utf8' });
-    const parts = output.trim().split('\n')[1].split(/\s+/);
-    const total = parseInt(parts[1], 10) * 1024;
-    const available = parseInt(parts[3], 10) * 1024;
-    const used = total - available;
+    const { total, used, available } = getDiskStats();
 
     let diskName = 'Macintosh HD';
     try {
@@ -163,6 +206,7 @@ app.get('/api/volumes', (req, res) => {
       seen.add(mountPoint);
 
       const total = parseInt(parts[1], 10) * 1024;
+      const used = parseInt(parts[2], 10) * 1024;
       const available = parseInt(parts[3], 10) * 1024;
       if (isNaN(total) || total === 0) continue;
 
@@ -170,7 +214,7 @@ app.get('/api/volumes', (req, res) => {
         name: mountPoint === '/' ? 'Macintosh HD' : path.basename(mountPoint) || mountPoint,
         path: mountPoint,
         total,
-        used: total - available,
+        used: isNaN(used) ? total - available : used,
         available,
         filesystem: parts[0]
       });
@@ -186,25 +230,25 @@ app.get('/api/volumes', (req, res) => {
 // ═══════════════════════════════════════════
 //  STORAGE BREAKDOWN (Apple-style map)
 // ═══════════════════════════════════════════
+/** Non-overlapping top-level zones — subset paths are quick-access only (marked subset). */
 const STORAGE_ZONES = () => {
   const home = HOME;
   return [
-    { id: 'system', name: 'macOS System', path: '/System', icon: '⚙️', color: '#748ffc' },
-    { id: 'library', name: 'System Library', path: '/Library', icon: '🏛️', color: '#5c7cfa' },
-    { id: 'applications', name: 'Applications', path: '/Applications', icon: '📦', color: '#38d9a9' },
-    { id: 'users', name: 'Users', path: '/Users', icon: '👤', color: '#7c6cf0' },
-    { id: 'home', name: 'My Home Folder', path: home, icon: '🏠', color: '#f772a0' },
-    { id: 'private', name: 'System Data', path: '/private/var', icon: '🔒', color: '#e64980' },
-    { id: 'opt', name: 'Optional Software', path: '/opt', icon: '🔧', color: '#ffa94d' },
-    { id: 'usr', name: 'Unix Resources', path: '/usr', icon: '📂', color: '#22b8cf' },
-    { id: 'caches', name: 'User Caches', path: path.join(home, 'Library/Caches'), icon: '🗄️', color: '#ff922b' },
-    { id: 'containers', name: 'App Containers', path: path.join(home, 'Library/Containers'), icon: '📱', color: '#cc5de8' },
-    { id: 'logs', name: 'System Logs', path: '/private/var/log', icon: '📃', color: '#636e72' },
-    { id: 'mobile', name: 'iOS Backups', path: path.join(home, 'Library/Application Support/MobileSync'), icon: '📲', color: '#4dabf7' },
-    { id: 'mail', name: 'Mail Data', path: path.join(home, 'Library/Mail'), icon: '✉️', color: '#ff6b6b' },
-    { id: 'photos', name: 'Photos Library', path: path.join(home, 'Pictures/Photos Library.photoslibrary'), icon: '🖼️', color: '#ffd43b' },
-    { id: 'icloud', name: 'iCloud Drive', path: path.join(home, 'Library/Mobile Documents/com~apple~CloudDocs'), icon: '☁️', color: '#69db7c' },
-    { id: 'trash', name: 'Trash', path: path.join(home, '.Trash'), icon: '🗑️', color: '#868e96' },
+    { id: 'system', name: 'macOS System', path: '/System', icon: '⚙️', color: '#a78bfa' },
+    { id: 'applications', name: 'Applications', path: '/Applications', icon: '📦', color: '#4ade80' },
+    { id: 'users', name: 'Users', path: '/Users', icon: '👤', color: '#f472b6' },
+    { id: 'library', name: 'System Library', path: '/Library', icon: '🏛️', color: '#60a5fa' },
+    { id: 'private', name: 'System Data', path: '/private/var', icon: '🔒', color: '#fb923c' },
+    { id: 'opt', name: 'Optional Software', path: '/opt', icon: '🔧', color: '#fbbf24' },
+    { id: 'volumes', name: 'Other Volumes', path: '/Volumes', icon: '💽', color: '#94a3b8' },
+    // Quick-access (inside paths above — not additive)
+    { id: 'developer', name: 'Developer', path: path.join(home, 'Library/Developer'), icon: '👨‍💻', color: '#2dd4bf', subset: true },
+    { id: 'caches', name: 'User Caches', path: path.join(home, 'Library/Caches'), icon: '🗄️', color: '#fb7185', subset: true },
+    { id: 'containers', name: 'App Containers', path: path.join(home, 'Library/Containers'), icon: '📱', color: '#c084fc', subset: true },
+    { id: 'mail', name: 'Mail Data', path: path.join(home, 'Library/Mail'), icon: '✉️', color: '#f87171', subset: true },
+    { id: 'photos', name: 'Photos Library', path: path.join(home, 'Pictures/Photos Library.photoslibrary'), icon: '🖼️', color: '#fcd34d', subset: true },
+    { id: 'icloud', name: 'iCloud Drive', path: path.join(home, 'Library/Mobile Documents/com~apple~CloudDocs'), icon: '☁️', color: '#86efac', subset: true },
+    { id: 'trash', name: 'Trash', path: path.join(home, '.Trash'), icon: '🗑️', color: '#71717a', subset: true },
   ];
 };
 
@@ -226,7 +270,9 @@ app.get('/api/storage-map', async (req, res) => {
   }));
 
   results.sort((a, b) => b.size - a.size);
-  res.json({ root, zones: results });
+  const disk = getDiskStats();
+  const primary = results.filter(z => !z.subset);
+  res.json({ root, zones: results, diskStats: disk, primaryZones: primary });
 });
 
 // ═══════════════════════════════════════════
@@ -292,17 +338,31 @@ app.get('/api/list', (req, res) => {
     const result = listDir(targetPath, { showHidden });
     if (result.error) return res.status(403).json({ error: result.error });
 
-    res.json({
+    const isRoot = path.resolve(targetPath) === '/';
+    const payload = {
       name: path.basename(targetPath) || targetPath,
       path: targetPath,
       parentPath: path.dirname(targetPath),
-      isRoot: targetPath === '/',
+      isRoot,
       isDirectory: stat.isDirectory(),
       modified: stat.mtime,
       items: result.items,
-      totalSize: result.items.reduce((s, i) => s + i.size, 0),
-      itemCount: result.items.length
-    });
+      totalSize: null,
+      measuredSize: null,
+      itemCount: result.items.length,
+      sizeNote: isRoot && IS_DARWIN
+        ? 'Disk total from system. Top-level folders may overlap on macOS.'
+        : null
+    };
+
+    if (isRoot) {
+      const disk = getDiskStats();
+      payload.diskStats = disk;
+      payload.measuredSize = disk.used;
+      payload.totalSize = disk.used;
+    }
+
+    res.json(payload);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -315,15 +375,19 @@ app.get('/api/size', (req, res) => {
   const targetPath = req.query.path;
   if (!targetPath) return res.status(400).json({ error: 'Path required' });
 
-  execFile('du', ['-sk', targetPath], { timeout: 300000 }, (error, stdout) => {
-    let size = 0;
-    if (stdout && stdout.trim()) {
-      const kb = parseInt(stdout.trim().split(/\s+/)[0], 10);
-      if (!isNaN(kb)) size = kb * 1024;
-    }
+  const resolved = path.resolve(targetPath);
+  if (resolved === '/') {
+    const disk = getDiskStats();
+    let itemCount = 0;
+    try { itemCount = fs.readdirSync('/').length; } catch (_) {}
+    return res.json({ path: '/', size: disk.used, itemCount, source: 'df' });
+  }
+
+  execFile('du', duArgs(targetPath), { timeout: 300000 }, (error, stdout) => {
+    const size = parseDuKb(stdout);
     let itemCount = 0;
     try { itemCount = fs.readdirSync(targetPath).length; } catch (_) {}
-    res.json({ path: targetPath, size, itemCount });
+    res.json({ path: targetPath, size, itemCount, source: 'du' });
   });
 });
 

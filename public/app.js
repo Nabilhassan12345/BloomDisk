@@ -31,11 +31,11 @@ const MAX_CONCURRENT_SIZES = 6;
 let navHistory = [];
 
 const COLORS = [
-  '#7c6cf0', '#f772a0', '#ffa94d', '#51cf66', '#5c7cfa', '#38d9a9', '#ffd43b',
-  '#ff6b6b', '#22b8cf', '#cc5de8', '#ff922b', '#20c997', '#748ffc', '#e64980',
-  '#94d82d', '#f06595', '#4dabf7', '#ff8787', '#69db7c', '#da77f2', '#fab005',
-  '#15aabf', '#845ef7', '#e8590c', '#12b886', '#4c6ef5', '#f76707', '#a9e34b',
-  '#3bc9db', '#be4bdb'
+  '#f472b6', '#fb923c', '#a78bfa', '#4ade80', '#38bdf8', '#fbbf24',
+  '#f87171', '#2dd4bf', '#c084fc', '#34d399', '#60a5fa', '#fcd34d',
+  '#e879f9', '#fb7185', '#818cf8', '#6ee7b7', '#7dd3fc', '#fde047',
+  '#fca5a5', '#5eead4', '#d8b4fe', '#86efac', '#93c5fd', '#fdba74',
+  '#67e8f9', '#e9d5ff', '#a3e635', '#fda4af', '#a5b4fc', '#f0abfc'
 ];
 
 const FILE_ICONS = {
@@ -194,8 +194,8 @@ async function loadCategories() {
         const bar = document.getElementById(`cat-bar-${i}`);
         if (!el) return;
         el.textContent = `${formatSize(data.size)}${data.itemCount ? ' • ' + data.itemCount + ' items' : ''}`;
-        const maxDisk = diskInfo?.disk.total || 1;
-        bar.style.width = Math.min((data.size / maxDisk * 500), 100) + '%';
+        const ref = diskInfo?.disk?.used || diskInfo?.disk?.total || 1;
+        bar.style.width = Math.min((data.size / ref * 100), 100) + '%';
       }).catch(() => {});
     }
     styleEl.textContent = css;
@@ -226,19 +226,36 @@ async function loadPath(dirPath) {
     currentData = await res.json();
     if (currentData.error) { showToast('⚠️', currentData.error); return; }
 
+    if (currentData.diskStats) {
+      diskInfo = { ...diskInfo, disk: currentData.diskStats };
+      updateDiskCard(diskInfo);
+    }
+
+    if (currentData.measuredSize > 0) {
+      currentData.totalSize = currentData.measuredSize;
+    }
+
     updateNavHistory(dirPath, currentData.name);
     updateBreadcrumb(dirPath);
     renderCurrentView();
 
-    fetch(`/api/size?path=${encodeURIComponent(dirPath)}`).then(r => r.json()).then(sizeData => {
-      if (currentData?.path === dirPath) {
-        currentData.totalSize = sizeData.size || 0;
-        if (navHistory.length) navHistory[navHistory.length - 1].size = sizeData.size;
-        renderCurrentView();
-      }
-    }).catch(() => {});
+    if (!currentData.isRoot) {
+      fetch(`/api/size?path=${encodeURIComponent(dirPath)}`).then(r => r.json()).then(sizeData => {
+        if (currentData?.path === dirPath) {
+          currentData.measuredSize = sizeData.size || 0;
+          currentData.totalSize = sizeData.size || 0;
+          currentData.sizeSource = sizeData.source || 'du';
+          if (navHistory.length) {
+            navHistory[navHistory.length - 1].size = currentData.measuredSize;
+          }
+          renderCurrentView();
+        }
+      }).catch(() => {});
+    } else if (navHistory.length) {
+      navHistory[navHistory.length - 1].size = getFolderDisplaySize(currentData, currentData.items);
+    }
 
-    const dirs = currentData.items.filter(i => i.isDirectory);
+    const dirs = currentData.items.filter(i => i.isDirectory && !i.overlaps);
     scanTotal = dirs.length;
     scanDone = 0;
     isScanning = dirs.length > 0;
@@ -263,6 +280,44 @@ function pathBasename(p) {
   return parts.length ? parts[parts.length - 1] : '/';
 }
 
+function getScannableItems(items) {
+  return (items || []).filter(i => !i.overlaps);
+}
+
+function getChildrenSizeSum(items) {
+  return getScannableItems(items).reduce((s, i) => s + (i.size || 0), 0);
+}
+
+/** Authoritative folder total from df (root) or du (folders). */
+function getFolderDisplaySize(data, items) {
+  if (data?.diskStats?.used) return data.diskStats.used;
+  if (data?.isRoot && diskInfo?.disk?.used) return diskInfo.disk.used;
+  if (data?.measuredSize > 0) return data.measuredSize;
+  return getChildrenSizeSum(items) || 0;
+}
+
+/** Denominator for chart segments — uses du total when children fit inside it. */
+function getProportionBase(data, items) {
+  const scannable = getScannableItems(items);
+  const childrenSum = scannable.reduce((s, i) => s + (i.size || 0), 0);
+  const measured = getFolderDisplaySize(data, items);
+  if (measured > 0 && childrenSum > 0 && childrenSum <= measured * 1.05) {
+    return measured;
+  }
+  return childrenSum > 0 ? childrenSum : 1;
+}
+
+function sizesOverlapAtRoot(data, items) {
+  if (!data?.isRoot) {
+    const measured = data?.measuredSize || 0;
+    const childrenSum = getChildrenSizeSum(items);
+    return measured > 0 && childrenSum > measured * 1.05;
+  }
+  const childrenSum = getChildrenSizeSum(items);
+  const display = getFolderDisplaySize(data, items);
+  return childrenSum > display * 1.05 && display > 0;
+}
+
 function updateScanProgress() {
   const bar = document.getElementById('scanProgress');
   const fill = document.getElementById('scanProgressBar');
@@ -282,7 +337,9 @@ async function processSizeQueue() {
         if (item) {
           item.size = data.size;
           if (data.itemCount) item.itemCount = data.itemCount;
-          currentData.totalSize = currentData.items.reduce((s, i) => s + i.size, 0);
+          if (!currentData.measuredSize) {
+            currentData.totalSize = getChildrenSizeSum(currentData.items);
+          }
           updateViewsAfterSizeChange(item);
         }
       }
@@ -422,8 +479,10 @@ function renderSunburst(data) {
   ctx.clearRect(0, 0, canvasSize, canvasSize);
   sunburstSegments = [];
 
-  const items = [...getFilteredItems()].sort((a, b) => b.size - a.size);
-  const totalSize = data.totalSize || items.reduce((s, c) => s + c.size, 0) || 1;
+  const items = [...getScannableItems(getFilteredItems())].sort((a, b) => b.size - a.size);
+  const proportionBase = getProportionBase(data, items);
+  const displaySize = getFolderDisplaySize(data, items);
+  const overlap = sizesOverlapAtRoot(data, items);
 
   const historyCount = Math.min(navHistory.length - 1, 2);
   const ringCount = 1 + historyCount;
@@ -464,7 +523,7 @@ function renderSunburst(data) {
   if (items.length > 0) {
     let angle = -Math.PI / 2;
     items.forEach((child, i) => {
-      const fraction = Math.max(child.size / totalSize, items.length > 20 ? 0.005 : 0.01);
+      const fraction = Math.max(child.size / proportionBase, items.length > 20 ? 0.005 : 0.01);
       const sweep = Math.PI * 2 * fraction;
       const gap = Math.min(0.006, sweep * 0.04);
       const a1 = angle + gap;
@@ -484,8 +543,8 @@ function renderSunburst(data) {
         g.addColorStop(1, lightenColor(color, 25));
         ctx.fillStyle = g;
         ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-        ctx.lineWidth = 0.6;
+        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+        ctx.lineWidth = 0.5;
         ctx.stroke();
         sunburstSegments.push({ path: child.path, name: child.name, size: child.size, isDirectory: child.isDirectory, r1: innerR, r2: outerR, a1, a2, color });
       }
@@ -502,22 +561,26 @@ function renderSunburst(data) {
 
   // Center
   const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, centerR);
-  cg.addColorStop(0, 'rgba(20,22,30,0.98)');
-  cg.addColorStop(1, 'rgba(10,12,16,0.98)');
+  cg.addColorStop(0, 'rgba(22,22,26,0.98)');
+  cg.addColorStop(1, 'rgba(9,9,11,0.98)');
   ctx.beginPath();
   ctx.arc(cx, cy, centerR - 2, 0, Math.PI * 2);
   ctx.fillStyle = cg;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(124,108,240,0.3)';
+  ctx.strokeStyle = 'rgba(236,72,153,0.35)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  document.getElementById('centerSize').textContent = formatSize(data.totalSize || 0);
+  document.getElementById('centerSize').textContent = formatSize(displaySize);
   document.getElementById('centerName').textContent = data.name || pathBasename(currentPath);
-  document.getElementById('centerHint').textContent = isScanning ? 'Scanning sizes…' : 'Click center to go up';
+  document.getElementById('centerHint').textContent = isScanning
+    ? 'Scanning sizes…'
+    : overlap
+      ? (data.isRoot ? 'Top-level folders may overlap on macOS' : 'Child sizes exceed folder total — showing relative share')
+      : 'Click center to go up';
 
-  buildLegend(items, totalSize);
-  setupCanvasEvents(canvas, cx, cy, data.totalSize, centerR);
+  buildLegend(items, proportionBase, data);
+  setupCanvasEvents(canvas, cx, cy, displaySize, centerR);
 }
 
 function lightenColor(hex, amount) {
@@ -600,13 +663,15 @@ function findSegment(x, y, cx, cy) {
   return null;
 }
 
-function buildLegend(items, totalSize) {
+function buildLegend(items, proportionBase, data) {
   const legend = document.getElementById('sunburstLegend');
   legend.innerHTML = '';
   if (!items?.length) return;
 
-  items.slice(0, 20).forEach((child, i) => {
-    const pct = totalSize ? ((child.size / totalSize) * 100).toFixed(1) : '0';
+  const scannable = getScannableItems(items);
+
+  scannable.slice(0, 20).forEach((child, i) => {
+    const pct = proportionBase ? ((child.size / proportionBase) * 100).toFixed(1) : '0';
     const color = COLORS[i % COLORS.length];
     const item = document.createElement('div');
     item.className = 'legend-item';
@@ -651,8 +716,8 @@ function renderTreemap(data) {
   ctx.clearRect(0, 0, w, h);
 
   treemapRects = [];
-  const items = [...getFilteredItems()].sort((a, b) => b.size - a.size);
-  const total = data.totalSize || items.reduce((s, i) => s + i.size, 0) || 1;
+  const items = [...getScannableItems(getFilteredItems())].sort((a, b) => b.size - a.size);
+  const total = getProportionBase(data, items);
 
   if (!items.length) {
     ctx.fillStyle = 'var(--text-tertiary)';
@@ -924,51 +989,62 @@ function closeStorageMap() { document.getElementById('storageMapModal').style.di
 
 async function runStorageMap() {
   try {
-    const data = await (await fetch('/api/storage-map?quick=1')).json();
+    const data = await (await fetch('/api/storage-map')).json();
     const zones = data.zones.filter(z => z.exists);
-    renderStorageMapUI(zones, 0);
+    const diskUsed = data.diskStats?.used || diskInfo?.disk?.used || 1;
+    const primaryZones = zones.filter(z => !z.subset);
+    const quickAccess = zones.filter(z => z.subset);
 
-    let total = 0;
+    renderStorageMapUI(primaryZones, quickAccess, diskUsed);
+
     await Promise.all(zones.map(async (zone, idx) => {
       try {
         const sizeData = await (await fetch(`/api/size?path=${encodeURIComponent(zone.path)}`)).json();
         zone.size = sizeData.size || 0;
-        total += zone.size;
-        updateStorageMapRow(idx, zone, total);
+        const el = document.getElementById(`smap-size-${zone.id}`);
+        if (el) el.textContent = formatSize(zone.size);
+        const bar = document.getElementById(`smap-bar-${zone.id}`);
+        if (bar && !zone.subset) {
+          const pct = Math.min((zone.size / diskUsed) * 100, 100);
+          bar.style.width = pct.toFixed(1) + '%';
+        }
       } catch (_) {}
     }));
 
-    zones.sort((a, b) => b.size - a.size);
-    renderStorageMapUI(zones, zones.reduce((s, z) => s + z.size, 0) || 1);
+    primaryZones.sort((a, b) => b.size - a.size);
+    quickAccess.sort((a, b) => b.size - a.size);
+    renderStorageMapUI(primaryZones, quickAccess, diskUsed);
   } catch (e) {
     document.getElementById('storageMapList').innerHTML = `<p style="text-align:center;color:var(--red)">Failed to load storage map</p>`;
   }
 }
 
-function renderStorageMapUI(zones, total) {
-  const withSize = zones.filter(z => z.size > 0);
+function renderStorageMapUI(primaryZones, quickAccess, diskUsed) {
   const chart = document.getElementById('storageMapChart');
-  chart.innerHTML = withSize.slice(0, 12).map(z => {
-    const pct = total ? (z.size / total * 100).toFixed(1) : 0;
+  const withSize = primaryZones.filter(z => z.size > 0);
+  chart.innerHTML = withSize.slice(0, 8).map(z => {
+    const pct = diskUsed ? Math.min((z.size / diskUsed * 100), 100).toFixed(1) : 0;
     return `<div class="storage-bar-row" onclick="closeStorageMap();navigateTo('${escPath(z.path)}')">
       <span class="storage-bar-icon">${z.icon}</span>
-      <div class="storage-bar-info"><span class="storage-bar-name">${esc(z.name)}</span><div class="storage-bar-track"><div class="storage-bar-fill" style="width:${pct}%;background:${z.color}"></div></div></div>
-      <span class="storage-bar-size">${z.size ? formatSize(z.size) : 'Scanning…'}</span>
+      <div class="storage-bar-info"><span class="storage-bar-name">${esc(z.name)}</span><div class="storage-bar-track"><div class="storage-bar-fill" id="smap-bar-${z.id}" style="width:${pct}%;background:${z.color}"></div></div></div>
+      <span class="storage-bar-size" id="smap-size-${z.id}">${z.size ? formatSize(z.size) : 'Scanning…'}</span>
     </div>`;
   }).join('');
 
   const list = document.getElementById('storageMapList');
-  list.innerHTML = zones.map((z, i) => `
-    <div class="smart-item storage-map-item" id="smap-${i}" onclick="closeStorageMap();navigateTo('${escPath(z.path)}')">
+  const renderZone = (z) => `
+    <div class="smart-item storage-map-item" onclick="closeStorageMap();navigateTo('${escPath(z.path)}')">
       <span style="font-size:20px">${z.icon}</span>
-      <div class="smart-item-info"><span class="smart-item-name">${esc(z.name)}</span><span class="smart-item-desc">${esc(z.path)}</span></div>
-      <div class="smart-item-size" id="smap-size-${i}">${z.size ? formatSize(z.size) : 'Scanning…'}</div>
-    </div>`).join('');
-}
+      <div class="smart-item-info"><span class="smart-item-name">${esc(z.name)}${z.subset ? ' <span style="opacity:0.5;font-size:10px">(quick access)</span>' : ''}</span><span class="smart-item-desc">${esc(z.path)}</span></div>
+      <div class="smart-item-size" id="smap-size-${z.id}">${z.size ? formatSize(z.size) : 'Scanning…'}</div>
+    </div>`;
 
-function updateStorageMapRow(idx, zone, runningTotal) {
-  const el = document.getElementById(`smap-size-${idx}`);
-  if (el) el.textContent = formatSize(zone.size);
+  list.innerHTML = [
+    primaryZones.length ? '<div class="category-group-label">Disk zones</div>' : '',
+    ...primaryZones.map(renderZone),
+    quickAccess.length ? '<div class="category-group-label" style="margin-top:12px">Quick access (inside zones above)</div>' : '',
+    ...quickAccess.map(renderZone)
+  ].join('');
 }
 
 // ── Smart Cleanup ──
@@ -1245,10 +1321,10 @@ function getFileIcon(item) {
 
 function getSizeColor(size, max) {
   const r = size / max;
-  if (r > 0.6) return '#ff6b6b';
-  if (r > 0.3) return '#ffa94d';
-  if (r > 0.15) return '#5c7cfa';
-  return '#51cf66';
+  if (r > 0.6) return '#f87171';
+  if (r > 0.3) return '#fb923c';
+  if (r > 0.15) return '#a78bfa';
+  return '#4ade80';
 }
 
 function esc(s) { return s ? String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') : ''; }
