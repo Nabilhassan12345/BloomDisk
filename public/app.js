@@ -1,5 +1,6 @@
 /* =============================================
-   DaisyDisk Analyzer Pro v2 — Application Engine
+   BloomDisk — Application Engine
+   https://github.com/Nabilhassan12345/BloomDisk
    ============================================= */
 
 // ── State ──

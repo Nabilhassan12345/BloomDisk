@@ -1,0 +1,35 @@
+name: Bug report
+description: Something isn't working correctly
+title: "[Bug]: "
+labels: bug
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: BloomDisk version
+      placeholder: e.g. 1.0.0
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: e.g. 15.0
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. npm start
+        2. Navigate to ...
+        3. See error
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal / browser console output
+      description: Paste any relevant errors.

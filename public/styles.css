@@ -1,5 +1,5 @@
 /* =============================================
-   DaisyDisk Analyzer Pro v2 — Premium Dark Theme
+   BloomDisk — Premium Dark Theme
    ============================================= */
 
 :root {
@@ -155,7 +155,7 @@ body {
 .logo-center { position: absolute; width: 8px; height: 8px; background: var(--yellow); border-radius: 50%; top: 50%; left: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 8px rgba(255, 212, 59, 0.4); }
 @keyframes glow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.25); } }
 .app-title { display: flex; flex-direction: column; line-height: 1.15; }
-.title-daisy { font-size: 18px; font-weight: 800; background: linear-gradient(135deg, var(--pink), var(--orange)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+.title-bloom { font-size: 18px; font-weight: 800; background: linear-gradient(135deg, var(--pink), var(--orange)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .title-disk { font-size: 18px; font-weight: 300; color: var(--text-secondary); }
 .title-version { font-size: 9px; color: var(--text-tertiary); font-weight: 600; letter-spacing: 1px; text-transform: uppercase; }
 

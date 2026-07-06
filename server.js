@@ -913,7 +913,7 @@ const HOST = '127.0.0.1';
 function startServer(port) {
   const server = app.listen(port, HOST, () => {
     const url = `http://${HOST}:${port}`;
-    console.log(`\n  🌻 DaisyDisk Analyzer Pro — ${url}\n`);
+    console.log(`\n  🌸 BloomDisk — ${url}\n`);
     console.log('  Press Ctrl+C to stop.\n');
     if (process.env.NO_OPEN !== '1') {
       try { execSync(`open "${url}"`, { timeout: 3000 }); } catch (_) {}

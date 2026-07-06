@@ -17,7 +17,7 @@ if [ ! -d node_modules ]; then
 fi
 
 echo ""
-echo "  Starting DaisyDisk Analyzer Pro…"
+echo "  Starting BloomDisk…"
 echo "  Open: http://127.0.0.1:$PORT"
 echo ""
 

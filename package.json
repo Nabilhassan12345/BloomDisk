@@ -1,11 +1,32 @@
 {
-  "name": "daisy-disk-clone",
-  "version": "2.0.0",
-  "description": "A stunning disk space analyzer inspired by DaisyDisk",
+  "name": "bloomdisk",
+  "version": "1.0.0",
+  "description": "Open-source disk space analyzer for macOS — sunburst charts, smart cleanup, and full system scanning",
   "main": "server.js",
+  "license": "MIT",
+  "keywords": [
+    "macos",
+    "disk-usage",
+    "storage-analyzer",
+    "sunburst",
+    "disk-cleanup",
+    "nodejs",
+    "open-source"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nabilhassan12345/BloomDisk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Nabilhassan12345/BloomDisk/issues"
+  },
+  "homepage": "https://github.com/Nabilhassan12345/BloomDisk#readme",
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "dependencies": {
     "express": "^4.18.2",
