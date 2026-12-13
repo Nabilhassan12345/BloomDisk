@@ -8,7 +8,7 @@ First stable release of BloomDisk — a free, local-only disk space analyzer for
 - Smart Cleanup for Xcode, simulators, npm/pnpm/yarn/pip/Gradle/Homebrew caches and more
 - Largest files, duplicate finder, search
 - Activity monitor, app uninstaller with leftovers, Time Machine local snapshot manager
-- Zero build step: `npm install && npm start`, or `node bin/bloomdisk.js` (`bloomdisk` bin included for `npx` once published)
+- Zero build step: `npm install && npm start`, or `node bin/bloomdisk.js` (supports `--port` and `--no-open`)
 
 ## Security hardening
 - Server listens on `127.0.0.1` only
