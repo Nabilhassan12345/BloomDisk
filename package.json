@@ -23,7 +23,8 @@
   "homepage": "https://github.com/Nabilhassan12345/BloomDisk#readme",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"
