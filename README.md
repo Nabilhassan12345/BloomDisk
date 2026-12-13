@@ -4,6 +4,8 @@
 
 **See where your Mac storage went.** Sunburst charts · dev cleanup · 100% local.
 
+[![CI](https://github.com/Nabilhassan12345/BloomDisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nabilhassan12345/BloomDisk/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Nabilhassan12345/BloomDisk?style=for-the-badge&logo=github)](https://github.com/Nabilhassan12345/BloomDisk/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-12+-000000?style=for-the-badge&logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
@@ -63,7 +65,7 @@ npm install && npm start
 
 Opens **http://127.0.0.1:3847** · or double-click **`Launch BloomDisk.command`**
 
-Needs **Node.js 18+**. No build step.
+Needs **Node.js 18+**. No build step. Run `npm test` to execute the test suite.
 
 <details>
 <summary><strong>Full Disk Access</strong> (for Mail, Messages, system folders)</summary>
@@ -81,13 +83,13 @@ System Settings → Privacy & Security → Full Disk Access → enable **Termina
 | [User Guide](docs/USER_GUIDE.md) | Install, every feature, tips |
 | [Architecture](docs/ARCHITECTURE.md) | API, data flow, extend |
 | [Contributing](CONTRIBUTING.md) | PRs & good first issues |
-| [Record a demo GIF](docs/demo/DEMO.md) | For this README |
+| [Security](SECURITY.md) | Safeguards & reporting |
 
 ---
 
 ## FAQ
 
-**Safe?** Protected paths can't be deleted. Review before permanent delete.  
+**Safe?** Protected system paths can't be deleted, the server only accepts requests from `127.0.0.1`/`localhost` pages it serves itself, and cross-site requests are rejected. Review before permanent delete.  
 **Apple Silicon?** Yes — M1–M4.  
 **Privacy?** Localhost only. No telemetry.  
 **License?** [MIT](LICENSE) · Security → [SECURITY.md](SECURITY.md)

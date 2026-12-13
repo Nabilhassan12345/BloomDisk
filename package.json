@@ -3,13 +3,28 @@
   "version": "1.0.0",
   "description": "Open-source disk space analyzer for macOS — sunburst charts, smart cleanup, and full system scanning",
   "main": "server.js",
+  "bin": {
+    "bloomdisk": "./bin/bloomdisk.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "public/",
+    "server.js",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md"
+  ],
   "license": "MIT",
   "keywords": [
     "macos",
     "disk-usage",
+    "disk-analyzer",
+    "storage",
     "storage-analyzer",
     "sunburst",
     "disk-cleanup",
+    "developer-tools",
     "nodejs",
     "open-source"
   ],
@@ -27,10 +42,9 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18.0.0"
   },
   "dependencies": {
-    "express": "^4.18.2",
-    "open": "^9.1.0"
+    "express": "^4.18.2"
   }
 }
