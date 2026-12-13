@@ -4,12 +4,16 @@ cd "$(dirname "$0")"
 PORT=3847
 
 # Stop any old instance on this port
-OLD=$(lsof -ti:"$PORT" 2>/dev/null)
-if [ -n "$OLD" ]; then
-  echo "Stopping previous server (PID $OLD)…"
-  kill -9 $OLD 2>/dev/null
-  sleep 1
-fi
+# (only if the listener is a node process, so unrelated apps are never killed)
+for OLD in $(lsof -ti:"$PORT" -sTCP:LISTEN 2>/dev/null); do
+  if [ "$(ps -p "$OLD" -o comm= 2>/dev/null | xargs basename 2>/dev/null)" = "node" ]; then
+    echo "Stopping previous server (PID $OLD)…"
+    kill "$OLD" 2>/dev/null
+    sleep 1
+  else
+    echo "Port $PORT is used by another program (PID $OLD); BloomDisk will pick the next free port."
+  fi
+done
 
 if [ ! -d node_modules ]; then
   echo "Installing dependencies…"

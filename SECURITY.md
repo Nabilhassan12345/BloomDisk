@@ -37,5 +37,8 @@ Out of scope:
 ## Safe usage
 
 - BloomDisk runs **locally only** — no data is sent to the cloud.
-- Protected system paths (`/`, `/System`, `/Applications`, your home root) cannot be deleted via the API.
+- The server binds to `127.0.0.1` only and rejects requests with a non-loopback `Host` header (DNS rebinding) or a foreign `Origin` / cross-site fetch on mutating endpoints (CSRF).
+- Protected system paths (`/`, `/System`, `/Applications`, your home root and its parents) cannot be deleted via the API; paths must be absolute, free of `..` and null bytes, and parent symlinks are resolved before checking.
+- No shell strings are built from request data; external commands run via `execFile` with argument arrays.
+- App uninstall only accepts `.app` bundles in `/Applications` / `~/Applications` and per-app folders in `~/Library`.
 - Always review items before permanent deletion.

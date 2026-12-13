@@ -3,11 +3,15 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { execSync, execFile, execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
+const safety = require('./lib/safety');
 
 const app = express();
 const PORT = process.env.PORT || 3847;
 
+// Host/Origin guard first: blocks DNS rebinding and cross-site (CSRF) requests.
+app.disable('x-powered-by');
+app.use(safety.createRequestGuard());
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -17,14 +21,47 @@ const IS_DARWIN = process.platform === 'darwin';
 /** Symlinked root entries on macOS that duplicate paths (e.g. var → private/var). */
 const MACOS_ROOT_DUPLICATE_NAMES = new Set(['etc', 'tmp', 'var', 'home']);
 
-const PROTECTED = new Set([
-  '/', '/System', '/Library', '/usr', '/bin', '/sbin', '/etc', '/var', '/tmp',
-  '/private', '/Applications', HOME
-]);
+/** Run a command without a shell. Returns trimmed stdout. */
+function run(cmd, args = [], timeout = 5000) {
+  return execFileSync(cmd, args, { timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8 * 1024 * 1024 });
+}
+
+function runAsync(cmd, args = [], timeout = 60000) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
+      if (err) { err.stderr = stderr; return reject(err); }
+      resolve(stdout);
+    });
+  });
+}
+
+/** Run an AppleScript snippet with positional arguments (never string-interpolated). */
+function osascript(lines, args = [], timeout = 60000) {
+  const flags = lines.flatMap(l => ['-e', l]);
+  return execFileSync('osascript', [...flags, ...args], { timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** Remove a path with administrator privileges; path is passed as an argv item. */
+function adminRemove(target, { recreate = false } = {}) {
+  osascript([
+    'on run argv',
+    'set p to item 1 of argv',
+    `do shell script "/bin/rm -rf -- " & quoted form of p${recreate ? ' & " && /bin/mkdir -p -- " & quoted form of p' : ''} with administrator privileges`,
+    'end run'
+  ], [target]);
+}
+
+/** Map a SafetyError (or other) to an HTTP response. */
+function sendError(res, err) {
+  const status = err instanceof safety.SafetyError ? err.status : 500;
+  res.status(status).json({ error: err.message });
+}
 
 function duArgs(targetPath) {
+  // Always pass an absolute path so it can never be parsed as an option.
+  const abs = path.resolve(String(targetPath));
   // -x: do not cross filesystem / mount boundaries (prevents inflated totals)
-  return IS_DARWIN ? ['-skx', targetPath] : ['-sk', targetPath];
+  return IS_DARWIN ? ['-skx', abs] : ['-sk', abs];
 }
 
 function parseDuKb(stdout) {
@@ -41,7 +78,7 @@ function getMacDiskMount() {
 
 function getDiskStats(mountPoint) {
   const mp = mountPoint || getMacDiskMount();
-  const output = execSync(`df -k "${mp}"`, { timeout: 3000, encoding: 'utf8' });
+  const output = run('df', ['-k', mp], 3000);
   const parts = output.trim().split('\n')[1].split(/\s+/);
   const total = parseInt(parts[1], 10) * 1024;
   const usedColumn = parseInt(parts[2], 10) * 1024;
@@ -61,7 +98,7 @@ function getDiskStats(mountPoint) {
 function getApfsStats() {
   if (!IS_DARWIN) return null;
   try {
-    const out = execSync('diskutil apfs list', { timeout: 8000, encoding: 'utf8' });
+    const out = run('diskutil', ['apfs', 'list'], 8000);
     const containerMatch = out.match(/Capacity In Use By Volumes:\s+(\d+)/);
     const dataMatch = out.match(/\(Data\)[\s\S]*?Capacity Consumed:\s+(\d+)/);
     const systemMatch = out.match(/\(System\)[\s\S]*?Capacity Consumed:\s+(\d+)/);
@@ -127,6 +164,7 @@ function duSize(targetPath, timeoutMs = 120000) {
 }
 
 function duSizeAsync(targetPath, timeoutMs = 300000) {
+  if (typeof targetPath !== 'string' || targetPath.includes('\0')) return Promise.resolve(0);
   const resolved = path.resolve(targetPath);
   if (resolved === '/') return Promise.resolve(getDiskStats().used);
 
@@ -208,16 +246,19 @@ app.get('/api/disk-info', (req, res) => {
 
     let diskName = 'Macintosh HD';
     try {
-      diskName = execSync('diskutil info / 2>/dev/null | grep "Volume Name"', { timeout: 2000, encoding: 'utf8' })
-        .split(':')[1]?.trim() || diskName;
+      const line = run('diskutil', ['info', '/'], 2000).split('\n').find(l => l.includes('Volume Name'));
+      diskName = line?.split(':')[1]?.trim() || diskName;
     } catch (_) {}
 
     let macModel = '';
-    try { macModel = execSync('sysctl -n hw.model 2>/dev/null', { timeout: 1000, encoding: 'utf8' }).trim(); } catch (_) {}
+    try { macModel = run('sysctl', ['-n', 'hw.model'], 1000).trim(); } catch (_) {}
     let macOS = '';
-    try { macOS = execSync('sw_vers -productVersion 2>/dev/null', { timeout: 1000, encoding: 'utf8' }).trim(); } catch (_) {}
+    try { macOS = run('sw_vers', ['-productVersion'], 1000).trim(); } catch (_) {}
     let chip = '';
-    try { chip = execSync('sysctl -n machdep.cpu.brand_string 2>/dev/null || sysctl -n hw.optional.arm64 2>/dev/null', { timeout: 1000, encoding: 'utf8' }).trim(); } catch (_) {}
+    try { chip = run('sysctl', ['-n', 'machdep.cpu.brand_string'], 1000).trim(); } catch (_) {}
+    if (!chip) {
+      try { chip = run('sysctl', ['-n', 'hw.optional.arm64'], 1000).trim(); } catch (_) {}
+    }
 
     res.json({
       hostname: os.hostname(),
@@ -243,7 +284,7 @@ app.get('/api/disk-info', (req, res) => {
 // ═══════════════════════════════════════════
 app.get('/api/volumes', (req, res) => {
   try {
-    const output = execSync('df -k', { timeout: 5000, encoding: 'utf8' });
+    const output = run('df', ['-k'], 5000);
     const lines = output.trim().split('\n').slice(1);
     const volumes = [];
     const seen = new Set();
@@ -482,6 +523,10 @@ app.post('/api/batch-size', async (req, res) => {
   if (!Array.isArray(paths) || paths.length === 0) return res.status(400).json({ error: 'paths array required' });
   if (paths.length > 20) return res.status(400).json({ error: 'Max 20 paths per batch' });
 
+  if (!paths.every(p => typeof p === 'string' && p.length > 0 && p.length <= 4096 && !p.includes('\0'))) {
+    return res.status(400).json({ error: 'paths must be non-empty strings' });
+  }
+
   const results = await Promise.all(paths.map(async (p) => ({
     path: p,
     size: await duSizeAsync(p, 120000),
@@ -571,41 +616,34 @@ app.get('/api/categories', (req, res) => {
 //  DELETE / TRASH / REVEAL / OPEN
 // ═══════════════════════════════════════════
 app.delete('/api/delete', (req, res) => {
-  const targetPath = req.body.path;
-  if (!targetPath) return res.status(400).json({ error: 'Path required' });
-  if (PROTECTED.has(path.resolve(targetPath))) return res.status(403).json({ error: 'Protected system path' });
-
   try {
-    const rp = path.resolve(targetPath);
-    if (!fs.existsSync(rp)) return res.status(404).json({ error: 'Not found' });
-    const st = fs.lstatSync(rp);
+    const { realPath: rp, stat: st } = safety.validateDeleteTarget(req.body?.path);
     const sizeBefore = st.isDirectory() ? duSize(rp, 30000) : st.size;
 
     try {
       if (st.isDirectory()) fs.rmSync(rp, { recursive: true, force: true });
       else fs.unlinkSync(rp);
-    } catch (err) {
-      execSync(`osascript -e 'do shell script "rm -rf \\"${rp.replace(/"/g, '\\"')}\\"" with administrator privileges'`);
+    } catch (_) {
+      adminRemove(rp);
     }
 
     res.json({ success: true, deletedPath: rp, freedSpace: sizeBefore });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
 app.post('/api/trash', (req, res) => {
-  const targetPath = req.body.path;
-  if (!targetPath) return res.status(400).json({ error: 'Path required' });
-
   try {
-    const rp = path.resolve(targetPath);
-    if (!fs.existsSync(rp)) return res.status(404).json({ error: 'Not found' });
-    const st = fs.lstatSync(rp);
+    const { realPath: rp, stat: st } = safety.validateDeleteTarget(req.body?.path);
     const sizeBefore = st.isDirectory() ? duSize(rp, 30000) : st.size;
 
     try {
-      execSync(`osascript -e 'tell application "Finder" to delete POSIX file "${rp.replace(/"/g, '\\"')}"'`, { timeout: 5000 });
+      osascript([
+        'on run argv',
+        'tell application "Finder" to delete POSIX file (item 1 of argv)',
+        'end run'
+      ], [rp], 5000);
     } catch (_) {
       try {
         const trashDir = path.join(HOME, '.Trash');
@@ -617,31 +655,38 @@ app.post('/api/trash', (req, res) => {
           c++;
         }
         fs.renameSync(rp, dest);
-      } catch (err2) {
-        execSync(`osascript -e 'do shell script "rm -rf \\"${rp.replace(/"/g, '\\"')}\\"" with administrator privileges'`);
+      } catch (_) {
+        adminRemove(rp);
       }
     }
     res.json({ success: true, trashedPath: rp, freedSpace: sizeBefore });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
+/** Validate a path for open/reveal: absolute, no traversal/null bytes, must exist. */
+function existingPathFromBody(body) {
+  const abs = safety.sanitizePathInput(body?.path);
+  if (!fs.existsSync(abs)) throw new safety.SafetyError('Not found', 404);
+  return abs;
+}
+
 app.post('/api/reveal', (req, res) => {
   try {
-    execSync(`open -R "${path.resolve(req.body.path)}"`, { timeout: 3000 });
+    execFileSync('open', ['-R', existingPathFromBody(req.body)], { timeout: 3000 });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
 app.post('/api/open', (req, res) => {
   try {
-    execSync(`open "${path.resolve(req.body.path)}"`, { timeout: 3000 });
+    execFileSync('open', [existingPathFromBody(req.body)], { timeout: 3000 });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    sendError(res, err);
   }
 });
 
@@ -687,11 +732,11 @@ app.get('/api/smart-scan', (req, res) => {
 
   // Xcode Simulator Runtime Images (the massive hidden system data runtimes)
   try {
-    const runtimesOutput = execSync('xcrun simctl runtime list --json', { timeout: 15000, encoding: 'utf8' });
+    const runtimesOutput = run('xcrun', ['simctl', 'runtime', 'list', '--json'], 15000);
     const runtimesData = JSON.parse(runtimesOutput);
     for (const uuid in runtimesData) {
       const runtime = runtimesData[uuid];
-      if (runtime.deletable) {
+      if (runtime.deletable && safety.isValidUuid(uuid)) {
         let size = runtime.sizeBytes || 0;
         if (size === 0 && runtime.path && fs.existsSync(runtime.path)) {
           try {
@@ -752,20 +797,23 @@ app.post('/api/smart-clean', (req, res) => {
     try {
       const sizeBefore = loc.size || (fs.existsSync(loc.path) ? duSize(loc.path, 30000) : 0);
       if (loc.id === 'simulators') {
-        execSync('xcrun simctl delete unavailable 2>/dev/null || xcrun simctl delete all', { timeout: 60000 });
+        // Only unavailable devices — never fall back to deleting everything.
+        run('xcrun', ['simctl', 'delete', 'unavailable'], 60000);
       } else if (loc.id === 'simulators_all') {
-        execSync('xcrun simctl delete all', { timeout: 60000 });
+        run('xcrun', ['simctl', 'delete', 'all'], 60000);
       } else if (loc.id.startsWith('runtime_')) {
         const uuid = loc.id.replace('runtime_', '');
-        execSync(`xcrun simctl runtime delete ${uuid}`, { timeout: 120000 });
+        if (!safety.isValidUuid(uuid)) throw new Error('Invalid runtime id');
+        run('xcrun', ['simctl', 'runtime', 'delete', uuid], 120000);
       } else if (loc.id === 'npmCache') {
-        execSync('npm cache clean --force', { timeout: 60000 });
+        run('npm', ['cache', 'clean', '--force'], 60000);
       } else if (fs.existsSync(loc.path)) {
+        const { realPath } = safety.validateDeleteTarget(loc.path);
         try {
-          fs.rmSync(loc.path, { recursive: true, force: true });
-          fs.mkdirSync(loc.path, { recursive: true });
+          fs.rmSync(realPath, { recursive: true, force: true });
+          fs.mkdirSync(realPath, { recursive: true });
         } catch (_) {
-          execSync(`osascript -e 'do shell script "rm -rf \\"${loc.path.replace(/"/g, '\\"')}\\"/*" with administrator privileges'`, { timeout: 60000 });
+          adminRemove(realPath, { recreate: true });
         }
       }
       freedSpace += sizeBefore;
@@ -851,7 +899,7 @@ app.get('/api/check-permissions', (req, res) => {
 
 app.post('/api/request-permissions', (req, res) => {
   try {
-    execSync('open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"');
+    execFileSync('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'], { timeout: 5000 });
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -863,7 +911,7 @@ app.post('/api/request-permissions', (req, res) => {
 // ═══════════════════════════════════════════
 app.get('/api/processes', (req, res) => {
   try {
-    const output = execSync('ps -eo pid,pcpu,rss,comm', { encoding: 'utf8', maxBuffer: 1024 * 1024 });
+    const output = run('ps', ['-eo', 'pid,pcpu,rss,comm'], 5000);
     const processes = [];
 
     for (const line of output.trim().split('\n').slice(1)) {
@@ -886,16 +934,19 @@ app.get('/api/processes', (req, res) => {
 });
 
 app.post('/api/kill-process', (req, res) => {
-  const { pid } = req.body;
-  if (!pid) return res.status(400).json({ error: 'PID required' });
-  const pidNum = parseInt(pid, 10);
+  const pidNum = safety.parsePid(req.body?.pid);
+  if (pidNum === null) return res.status(400).json({ error: 'Valid PID required' });
 
   try {
-    execSync(`kill -9 ${pidNum}`);
+    process.kill(pidNum, 'SIGKILL');
     res.json({ success: true });
   } catch (err) {
     try {
-      execSync(`osascript -e 'do shell script "kill -9 ${pidNum}" with administrator privileges'`, { timeout: 60000 });
+      osascript([
+        'on run argv',
+        'do shell script "/bin/kill -9 " & quoted form of (item 1 of argv) with administrator privileges',
+        'end run'
+      ], [String(pidNum)]);
       res.json({ success: true });
     } catch (e) {
       res.status(500).json({ error: e.message });
@@ -921,7 +972,7 @@ app.get('/api/apps/list', (req, res) => {
       // Get Bundle Identifier using native defaults command
       let bundleId = '';
       try {
-        bundleId = execSync(`defaults read "${path.join(fullPath, 'Contents/Info')}" CFBundleIdentifier 2>/dev/null`, { timeout: 2000, encoding: 'utf8' }).trim();
+        bundleId = run('defaults', ['read', path.join(fullPath, 'Contents/Info'), 'CFBundleIdentifier'], 2000).trim();
       } catch (_) {}
       
       // Check for matching directories in Library
@@ -980,20 +1031,19 @@ app.post('/api/apps/uninstall', (req, res) => {
   
   for (const p of paths) {
     try {
-      if (fs.existsSync(p)) {
-        const size = duSize(p, 30000);
-        try {
-          fs.rmSync(p, { recursive: true, force: true });
-        } catch (_) {
-          execSync(`osascript -e 'do shell script "rm -rf \\"${p.replace(/"/g, '\\"')}\\"" with administrator privileges'`, { timeout: 60000 });
-        }
-        freedSpace += size;
+      const { realPath } = safety.validateUninstallTarget(p);
+      const size = duSize(realPath, 30000);
+      try {
+        fs.rmSync(realPath, { recursive: true, force: true });
+      } catch (_) {
+        adminRemove(realPath);
       }
+      freedSpace += size;
     } catch (err) {
-      errors.push(`${path.basename(p)}: ${err.message}`);
+      errors.push(`${typeof p === 'string' ? path.basename(p) : 'invalid'}: ${err.message}`);
     }
   }
-  
+
   res.json({ success: true, errors, freedSpace });
 });
 
@@ -1004,7 +1054,7 @@ app.get('/api/time-machine/list', (req, res) => {
   try {
     let output = '';
     try {
-      output = execSync('tmutil listlocalsnapshotdates / 2>/dev/null', { timeout: 10000, encoding: 'utf8' });
+      output = run('tmutil', ['listlocalsnapshotdates', '/'], 10000);
     } catch (_) {}
     
     const snapshots = [];
@@ -1025,19 +1075,24 @@ app.get('/api/time-machine/list', (req, res) => {
 });
 
 app.post('/api/time-machine/delete', (req, res) => {
-  const { name } = req.body;
+  const name = req.body?.name;
   try {
     if (name === 'all') {
       try {
-        execSync('tmutil deletelocalsnapshots /', { timeout: 60000 });
+        run('tmutil', ['deletelocalsnapshots', '/'], 60000);
       } catch (_) {
-        execSync(`osascript -e 'do shell script "tmutil deletelocalsnapshots /" with administrator privileges'`, { timeout: 60000 });
+        osascript(['do shell script "/usr/bin/tmutil deletelocalsnapshots /" with administrator privileges'], [], 60000);
       }
     } else if (name) {
+      if (!safety.isValidSnapshotDate(name)) return res.status(400).json({ error: 'Invalid snapshot name' });
       try {
-        execSync(`tmutil deletelocalsnapshots ${name}`, { timeout: 60000 });
+        run('tmutil', ['deletelocalsnapshots', name], 60000);
       } catch (_) {
-        execSync(`osascript -e 'do shell script "tmutil deletelocalsnapshots ${name}" with administrator privileges'`, { timeout: 60000 });
+        osascript([
+          'on run argv',
+          'do shell script "/usr/bin/tmutil deletelocalsnapshots " & quoted form of (item 1 of argv) with administrator privileges',
+          'end run'
+        ], [name], 60000);
       }
     }
     res.json({ success: true });
@@ -1056,27 +1111,38 @@ app.get('/api/health', (req, res) => {
 // ═══════════════════════════════════════════
 //  START
 // ═══════════════════════════════════════════
+// Bind to loopback only — never 0.0.0.0 / ::.
 const HOST = '127.0.0.1';
 
-function startServer(port) {
+/**
+ * Start listening. Returns the http.Server. On EADDRINUSE tries the next port
+ * (unless `fallback` is false, e.g. in tests). Port 0 picks an ephemeral port.
+ */
+function startServer(port = Number(PORT), { fallback = true, open = process.env.NO_OPEN !== '1', quiet = false } = {}) {
   const server = app.listen(port, HOST, () => {
-    const url = `http://${HOST}:${port}`;
-    console.log(`\n  🌸 BloomDisk — ${url}\n`);
-    console.log('  Press Ctrl+C to stop.\n');
-    if (process.env.NO_OPEN !== '1') {
-      try { execSync(`open "${url}"`, { timeout: 3000 }); } catch (_) {}
+    const actual = server.address().port;
+    const url = `http://${HOST}:${actual}`;
+    if (!quiet) {
+      console.log(`\n  🌸 BloomDisk — ${url}\n`);
+      console.log('  Press Ctrl+C to stop.\n');
+    }
+    if (open && IS_DARWIN) {
+      try { execFileSync('open', [url], { timeout: 3000 }); } catch (_) {}
     }
   });
 
   server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
+    if (err.code === 'EADDRINUSE' && fallback) {
       console.error(`\n  ⚠️  Port ${port} is in use. Trying ${port + 1}…\n`);
-      startServer(port + 1);
+      startServer(port + 1, { fallback, open, quiet });
     } else {
       console.error('Server error:', err.message);
       process.exit(1);
     }
   });
+  return server;
 }
 
-startServer(Number(PORT));
+module.exports = { app, startServer, HOST };
+
+if (require.main === module) startServer(Number(PORT));
